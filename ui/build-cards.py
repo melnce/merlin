@@ -12,7 +12,7 @@ packs = {s: [n for n, c in all_cards.items() if c['set'] == s] for s in sets} | 
 out = {n: {k: all_cards[n][k] for k in keep if all_cards[n].get(k) not in (None, '', [])} for ns in packs.values() for n in ns}
 def picture(n):
     for f in folders:
-        for p in (f'{f}/{n.split("-")[0]}/{n}.png', f'{f}/cards/{n}.webp', *sorted(glob.glob(f'{f}/cards/{n}_*.webp'))):
+        for p in (f'{f}/{n}.png', f'{f}/{n.split("-")[0]}/{n}.png', f'{f}/cards/{n}.webp', *sorted(glob.glob(f'{f}/cards/{n}_*.webp'))):
             if os.path.exists(p): return p
 os.makedirs(f'{here}/pics', exist_ok=True)
 for k, ns in packs.items():
