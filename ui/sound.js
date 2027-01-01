@@ -59,13 +59,26 @@ export const SOUNDS = {
   win: t => { [[60, 64, 67], [65, 69, 72], [67, 71, 74], [72, 76, 79, 84]].forEach((c, i) => { const x = t + [0, .2, .4, .66][i]; run(x, c, 0, i === 3 ? 2 : .3, { type: 'sawtooth', vol: .09, soft: 2600, wet: .7 }); run(x, [c[0] - 24], 0, i === 3 ? 1.6 : .25, { type: 'triangle', vol: .24 }); }); run(t + .75, [84, 88, 91, 96, 100], .08, .5, { type: 'square', vol: .05, wet: .8 }); },
   lose: t => { run(t, [67, 63, 60, 55], .24, .5, { type: 'triangle', vol: .2, wet: .7 }); tone(t + .96, N(36), 1.5, { vol: .4, wet: .5 }); },
 };
-export function sound(name, o = {}) {
-  if (!on || !ac || ac.state !== 'running' || document.hidden) return;
+function play(name, o) {
   const t = ac.currentTime, gap = name === 'draw' ? 0 : .07;        // hurrying through a turn must not stack one sound on itself
   if (t - (last[name] ?? -1) < gap) return; last[name] = t;
   make(name, t + .005, o);
 }
+// At most one sound may wait for the context to unlock; a newer call replaces it so nothing piles up and plays late.
+let wait = null;
+export function sound(name, o = {}) {
+  if (!on || !ac || document.hidden) return;
+  if (ac.state === 'running') { wait = null; return play(name, o); }
+  const token = {}; wait = token;
+  const fail = setTimeout(() => { if (wait === token) wait = null; }, 300);
+  Promise.resolve(ac.resume()).then(() => {
+    if (wait !== token) return;
+    clearTimeout(fail); wait = null;
+    if (!on || document.hidden || !ac || ac.state !== 'running') return;
+    play(name, o);
+  }, () => { if (wait === token) { clearTimeout(fail); wait = null; } });
+}
 // Browsers allow sound only after a tap, so the first one wakes it up.
 function wake() { if (!on) return; try { if (!ac) setup(new AudioContext({ latencyHint: 'interactive' })); if (ac.state !== 'running') ac.resume(); } catch { on = false; } }
-export function listen() { for (const e of ['pointerdown', 'pointerup', 'keydown']) addEventListener(e, wake, { capture: true, passive: true }); document.addEventListener('visibilitychange', () => { if (ac && on) document.hidden ? ac.suspend() : ac.resume(); }); }
-export function mute(x) { on = !x; if (x) ac?.suspend(); else wake(); }
+export function listen() { for (const e of ['pointerdown', 'pointerup', 'keydown']) addEventListener(e, wake, { capture: true, passive: true }); document.addEventListener('visibilitychange', () => { if (ac && on) document.hidden ? (wait = null, ac.suspend()) : ac.resume(); }); }
+export function mute(x) { on = !x; if (x) { wait = null; ac?.suspend(); } else wake(); }
