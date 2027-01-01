@@ -5,7 +5,8 @@ import { apply, clone, def, dpOf, legal, opp, perm, redeal, stats, topDef } from
 import { cardWorth, planOf, planValue } from './plans.ts'
 
 export type Level = 'random' | 'greedy' | 'search'
-export interface BotOptions { sims?: number; rnd?: () => number }
+/** sims = how often it plays out each move (default 40). ms = stop early after about this long, so a slow phone does not wait for ages. */
+export interface BotOptions { sims?: number; rnd?: () => number; ms?: number }
 
 /** How good the position looks for `me`. About one point per card. */
 export function evaluate(g: Game, me: Seat): number {
@@ -107,13 +108,14 @@ export function random(seed: number): () => number {
   return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
 }
 
-function search(g: Game, sims: number, rnd: () => number): Mv {
+function search(g: Game, sims: number, rnd: () => number, ms: number): Mv {
   const list = legal(g), me = g.pend!.p
   if (list.length === 1) return list[0]
+  const end = ms < Infinity ? Date.now() + ms : Infinity
   const sum = list.map(() => 0), n = list.map(() => 0), turn = g.turn
   let live = list.map((_, i) => i)
   const round = (k: number) => {
-    for (let j = 0; j < k; j++) {
+    for (let j = 0; j < k && (n[live[0]] < 2 || Date.now() < end); j++) {
       const base = clone(g)
       base.rng = (rnd() * 2 ** 32) | 0
       redeal(base, me)
@@ -141,5 +143,5 @@ function search(g: Game, sims: number, rnd: () => number): Mv {
 export function chooseMove(g: Game, level: Level, o: BotOptions = {}): Mv {
   const rnd = o.rnd ?? Math.random
   if (level === 'random') { const l = legal(g); return l[Math.floor(rnd() * l.length)] }
-  return level === 'greedy' ? heuristic(g, rnd) : search(g, o.sims ?? 12, rnd)
+  return level === 'greedy' ? heuristic(g, rnd) : search(g, o.sims ?? 40, rnd, o.ms ?? Infinity)
 }

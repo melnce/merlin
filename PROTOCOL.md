@@ -14,7 +14,7 @@ eventsSince(g, 0, n)  // log events after number n, as seat 0 may see them
 ```
 
 `act` handles one decision, also when the bot is the one to act, so call `botMove` and `act` in turn while `toAct` is the bot's seat.
-`botMove(g, 'search', { sims: 12 })`: more sims, better and slower play. `botMove` never changes `g`.
+`botMove(g, 'search', { sims: 40, ms: 1500 })`: how often it plays each move out, and after how many milliseconds it stops early. These are the defaults; more is better and slower. `botMove` never changes `g`.
 
 **Decks.** `DECKS` has ST1 to ST8 and five tournament decks of the BT27 format: BEELSTAR, EXAMON, ALPHAMON, JUPITER, BRAVES.
 
