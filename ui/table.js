@@ -12,7 +12,9 @@ const pic = ref => `<img src="${artOf(ref.no)}" alt="" draggable="false">`;
 const whole = no => `<img class="full" src="${full(no)}" alt="${esc(CARDS[no].name)}">`;
 const rules = s => esc(s).replace(/\s*(＜.*?＞)/g, ' <span class="k w">$1</span>').replace(/[＜＞]/g, '').replace(/\[([^\]]+)\]/g, '<span class="k">$1</span>').replace(/\n+/g, '<br>');
 
-let game, v, sel = null, busy = false, skip = false, peek = null, sample, held = false;
+let game, v, speed = 1, peekField = false, launch = {}, sel = null, busy = false, skip = false, peek = null, sample, held = false;
+
+const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) || d; } catch { return d; } }, set: (k, x) => { try { localStorage.setItem('digi.' + k, x); } catch { /* private mode */ } } };
 
 // ---------- which moves belong to what ----------
 const DIRECT = ['pick', 'block'];       // one tap is the whole move
@@ -74,13 +76,17 @@ function gauge(hot) {
     if (to !== undefined) { if (m > Math.max(to, 0) && m <= now) c.push('spend'); if (m < 0 && m >= to) c.push('give'); if (m === to) c.push('end'); }
     if (m === now) c.push('now');
     return `<i class="${c.join(' ')}">${Math.abs(m)}</i>`;
-  }).join('');
+  }).join('') + '<svg id="arc" aria-hidden="true"></svg>';
+  if (to !== undefined && to !== now) {          // the cost jumps along the gauge before you commit
+    const o = $('track').getBoundingClientRect(), x = m => { const r = $('track').children[10 - m].getBoundingClientRect(); return r.x + r.width / 2 - o.x; }, a = x(now), b = x(to), h = Math.min(46, 16 + Math.abs(b - a) * .16);
+    $('arc').innerHTML = `<path d="M${a} 0Q${(a + b) / 2} ${-h * 2} ${b - 3} -4" fill="none" stroke="#11141c" stroke-width="9" stroke-linecap="round"/><path class="run" pathLength="1" d="M${a} 0Q${(a + b) / 2} ${-h * 2} ${b - 3} -4" fill="none" stroke="#ffe52e" stroke-width="5" stroke-linecap="round"/><path d="M${b} 5l-9 -13h18z" fill="#ffe52e" stroke="#11141c" stroke-width="2"/>`;
+  }
   status(to);
 }
 const PHASE = { mulligan: 'Opening hand', unsuspend: 'Unsuspend', draw: 'Draw', breeding: 'Breeding phase', main: 'Main phase', end: 'End of turn', over: 'Game over' };
 function status(to) {
   const you = v.active === v.me;
-  const hint = busy ? '' : to !== undefined ? (to < 0 ? `Ends your turn, bot gets ${-to}` : `Leaves you ${to} memory`) : v.phase === 'mulligan' ? 'You can redraw it once.' : asking() ? 'Your choice' : sel && selMoves().length ? 'Choose a yellow target.' : you && v.phase === 'main' ? 'Swipe or tap a yellow card.' : '';
+  const hint = busy ? '' : to !== undefined ? (to < 0 ? `Ends your turn, bot gets ${-to}` : `Leaves you ${to} memory`) : v.phase === 'mulligan' ? 'You can redraw it once.' : you && v.phase === 'breeding' ? 'Breeding: use the Digivice, or skip.' : asking() ? 'Your choice' : sel && selMoves().length ? 'Choose a yellow target.' : you && v.phase === 'main' ? 'Swipe or tap a yellow card.' : '';
   $('status').innerHTML = `${v.phase === 'mulligan' ? 'Opening hand' : you ? 'Your turn' : "Bot's turn"}<small class="${to < 0 ? 'warn' : ''}">${esc(hint || PHASE[v.phase])}</small>`;
 }
 function draw(flip = false) {
@@ -88,15 +94,18 @@ function draw(flip = false) {
   if (flip) document.querySelectorAll('[data-fl]').forEach(e => { old[e.dataset.fl] = e.getBoundingClientRect(); });
   const opp = 1 - v.me;
   $('half1').innerHTML = halfHtml(opp); $('half0').innerHTML = halfHtml(v.me); $('hand').innerHTML = handHtml();
+  const B = $('board');
+  B.classList.toggle('choosing', !busy && (selMoves().some(spot) || v.moves.some(onBoard)));
+  $('half0').classList.toggle('idle', v.active !== v.me); $('half1').classList.toggle('idle', v.active === v.me);
   gauge(); detail(); ask();
   const loose = busy || asking() ? [] : v.moves.filter(m => key(m) === null && m.type !== 'hatch');
   $('acts').innerHTML = loose.map(m => `<button data-m="${esc(m.id)}" class="${['pass', 'skip', 'mulligan'].includes(m.type) ? 'quiet' : ''}">${esc({ skip: 'Skip breeding', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text)}</button>`).join('');
   $('undo').disabled = busy || !game.canUndo?.();
   if (flip && !calm) document.querySelectorAll('[data-fl]').forEach(e => {
     const b = e.getBoundingClientRect(), half = e.closest('#half1') ? 'half1' : 'half0';
-    const a = old[e.dataset.fl] || (e.matches('.hc') ? $(half).querySelector('[data-deck]') : half === 'half1' ? $(half).querySelector('.mini') : null)?.getBoundingClientRect();
+    const a = launch[e.dataset.fl] || old[e.dataset.fl] || (e.matches('.hc') ? $(half).querySelector('[data-deck]') : half === 'half1' ? $(half).querySelector('.mini') : null)?.getBoundingClientRect();
     if (!a || Math.hypot(a.x - b.x, a.y - b.y) < 3) return;
-    e.animate([{ transform: `translate(${a.x - b.x}px,${a.y - b.y}px) scale(${Math.min(1.4, Math.max(.4, a.width / b.width))})`, transformOrigin: '0 0', zIndex: 5 }, { transform: 'none', transformOrigin: '0 0', zIndex: 5 }], { duration: 340, easing: 'cubic-bezier(.2,.8,.3,1)' });
+    e.animate([{ transform: `translate(${a.x - b.x}px,${a.y - b.y}px) scale(${Math.min(3, Math.max(.4, a.width / b.width))})`, transformOrigin: '0 0', zIndex: 5 }, { transform: 'none', transformOrigin: '0 0', zIndex: 5 }], { duration: (launch[e.dataset.fl] ? 420 : 340) / speed, easing: 'cubic-bezier(.2,.8,.3,1)' });
   });
 }
 
@@ -107,9 +116,12 @@ function ask() {
   const p = v.prompt, src = p.source, known = id => [...v.players.flatMap(x => [...x.trash, ...(x.hand || []), ...[x.breeding, ...x.area].filter(Boolean).flatMap(y => [y.top, ...y.under])]), ...v.resolving, ...v.players.flatMap(x => x.security.faceUp.map(f => f.card))].find(r => r.id === id);
   const cards = v.moves.filter(m => m.card !== undefined && known(m.card)), rest = v.moves.filter(m => !cards.includes(m) && !onBoard(m)), onb = v.moves.some(onBoard);
   const t = src && (C(src).effectText || C(src).inheritedEffectText);
+  const nums = p.chosen.map(known).filter(Boolean), off = cards.some(m => v.resolving.some(r => r.id === m.card)) ? v.resolving.filter(r => r.id !== src?.id && !p.chosen.includes(r.id) && !cards.some(m => m.card === r.id)) : [];
+  box.classList.toggle('away', peekField);
+  if (peekField) { box.innerHTML = '<button class="mv" data-peek>Back to the choice</button>'; return; }
   box.innerHTML = `${src ? `<div class="src">${whole(src.no)}</div>` : ''}<div class="q"><h2>${p.kind === 'block' ? 'Block the attack?' : esc(src ? C(src).name : p.text)}</h2><p>${p.kind === 'block' ? 'Tap a yellow Digimon to block with it.' : (src ? esc(p.text) + (/[?.!]$/.test(p.text) ? ' ' : '. ') : '') + (onb ? 'Tap a yellow target.' : '') + (p.max > 1 ? ` ${p.chosen.length} of ${p.max} chosen.` : '')}</p>${t && p.kind !== 'block' ? `<p class="fx">${rules(t)}</p>` : ''}` +
-    `${cards.length ? `<div class="opts">${cards.map(m => `<button data-m="${esc(m.id)}" aria-label="${esc(m.text)}">${whole(known(m.card).no)}</button>`).join('')}</div>` : ''}` +
-    `${rest.length ? `<div class="btns">${rest.map(m => `<button class="mv ${['done', 'noBlock'].includes(m.type) ? 'quiet' : ''}" data-m="${esc(m.id)}">${esc(m.text)}</button>`).join('')}</div>` : ''}</div>`;
+    `${cards.length || nums.length ? `<div class="opts">${nums.map((r, i) => `<span class="had">${whole(r.no)}<b>${i + 1}</b></span>`).join('')}${cards.map(m => `<button data-m="${esc(m.id)}" aria-label="${esc(m.text)}">${whole(known(m.card).no)}</button>`).join('')}${off.map(r => `<span class="off">${whole(r.no)}</span>`).join('')}</div>` : ''}` +
+    `<div class="btns">${rest.map(m => `<button class="mv ${['done', 'noBlock'].includes(m.type) ? 'quiet' : ''}" data-m="${esc(m.id)}">${esc(m.type === 'done' ? (p.chosen.length ? 'Confirm' : 'No effect') : m.text)}</button>`).join('')}<button class="mv quiet" data-peek>View field</button></div></div>`;
   if (v.attack) { const a = el('p' + v.attack.attacker), b = v.attack.target === 'player' ? secOf(1 - v.players.findIndex(x => x.area.some(y => y.uid === v.attack.attacker))) : el('p' + v.attack.target); if (a && b) arrow(a, b); }
 }
 
@@ -139,7 +151,7 @@ function detail(trashOf) {
 }
 
 // ---------- playing out a step ----------
-const wait = ms => new Promise(r => { const t0 = performance.now(), go = () => skip || performance.now() - t0 >= (calm ? ms * .7 : ms) ? r() : setTimeout(go, 30); go(); });
+const wait = ms => new Promise(r => { const t0 = performance.now(), go = () => skip || performance.now() - t0 >= (calm ? ms * .7 : ms) / speed ? r() : setTimeout(go, 30); go(); });
 const el = k => document.querySelector(`[data-k="${k}"]`);
 const secOf = s => $(s === v.me ? 'half0' : 'half1').querySelector('.plates');
 function arrow(a, b) {
@@ -180,48 +192,97 @@ function burst(box, colour, n = 34) {                // breaks something into da
     d.animate([{ transform: 'none', opacity: 1 }, { transform: `translate(${(Math.random() - .5) * 90}px,${-50 - Math.random() * 130}px) scale(.3)`, opacity: 0 }], { duration: 600 + Math.random() * 500, easing: 'ease-out' }).onfinish = () => d.remove();
   }
 }
-async function before(e) {
-  if (e.e === 'effect' && names[e.uid]) { const d = el('p' + e.uid)?.querySelector('.face'); if (d && !calm) { d.animate([{ filter: 'none' }, { filter: 'brightness(1.8)', transform: 'scale(1.07)' }, { filter: 'none' }], { duration: 380 }); await wait(300); } return; }
+// A played card shows large in the middle, then flies to its slot. 'was' is the card it digivolves from.
+async function showcase(card, side, was) {
+  const c = C(card), big = was && c.level >= 6;
+  stage(`<div class="show ${tint(side)} ${big ? 'big6' : ''} ${was ? 'evo2' : ''}">${big ? `<div class="rain">${Array.from({ length: 16 }, (_, i) => `<i style="left:${i * 6.4}%;--t:${.5 + (i * 7 % 5) * .17}s"></i>`).join('')}</div>` : ''}<div class="ring"></div><div class="two">${was ? `<img class="a" src="${artOf(was.no)}" alt="">` : ''}<img class="b" src="${artOf(card.no)}" alt=""></div><p>${was ? esc(C(was).name) + ' digivolves to' : c.level ? 'Level ' + c.level : c.kinds[0]}</p><p class="big">${esc(c.name)}</p></div>`);
+  $('stage').classList.add('clear');
+  await wait(was ? (big ? 800 : 500) : 120);
+  const box = $('stage').querySelector('.two'); burst(box, getComputedStyle(box).getPropertyValue('--side'), big ? 70 : 30);
+  await wait(big ? 1250 : was ? 850 : 950);
+  const b = $('stage').querySelector('.two'); if (b) launch[card.id] = b.getBoundingClientRect();
+  stage('');
+}
+// Triggered effects explain themselves at the side while play goes on.
+function effectBox(e) {
+  const c = e.card && C(e.card); if (!c) return;
+  const text = e.part === 'security' ? c.securityEffectText : names[e.uid] && names[e.uid].id !== e.card.id ? c.inheritedEffectText : c.effectText || c.inheritedEffectText;
+  const d = document.createElement('div'); d.className = 'fxb'; d.innerHTML = `${pic(e.card)}<div><b>${esc(c.name)}</b>${rules(text || '')}</div>`;
+  $('fxs').append(d); while ($('fxs').children.length > 2) $('fxs').firstChild.remove();
+  setTimeout(() => d.remove(), 2600 / speed);
+}
+// The attacker lunges, with both DP values over the cards.
+async function strike(a, b, x, y) {
+  const o = $('board').getBoundingClientRect(), A = a.getBoundingClientRect(), R = b.getBoundingClientRect();
+  const tag = (r, n, lose) => n ? `<b class="${lose ? 'lose' : ''}" style="left:${r.x + r.width / 2 - o.x}px;top:${r.y + 20 - o.y}px">${n}</b>` : '';
+  const h = document.createElement('div'); h.className = 'hit'; h.innerHTML = tag(A, x, x <= y) + tag(R, y, y <= x); $('board').append(h);
+  const f = a.querySelector('.face') || a, dx = (R.x + R.width / 2 - A.x - A.width / 2) * .8, dy = (R.y - A.y) * .8;
+  await wait(380);
+  if (!calm && !skip) {
+    a.style.zIndex = 9; f.animate([{ transform: 'none', offset: 0 }, { transform: `translate(${-dx * .1}px,${-dy * .1}px) scale(1.12)`, offset: .4 }, { transform: `translate(${dx}px,${dy}px) scale(1.05)`, offset: .62 }, { transform: 'none', offset: 1 }], { duration: 620 / speed, easing: 'ease-in-out' });
+    await wait(370); h.insertAdjacentHTML('beforeend', `<i class="ringhit" style="left:${R.x + R.width / 2 - o.x}px;top:${R.y + R.height / 2 - o.y}px"></i>`);
+    $('board').animate([{ transform: 'none' }, { transform: 'translate(5px,-4px)' }, { transform: 'translate(-4px,3px)' }, { transform: 'none' }], { duration: 170 });
+  }
+  await wait(420); h.remove(); a.style.zIndex = '';
+}
+async function before(e, prev) {
+  const away = x => $('hand').classList.toggle('away', x);
+  if (e.e === 'effect') { const d = el('p' + e.uid)?.querySelector('.face'); if (d && !calm) d.animate([{ filter: 'none' }, { filter: 'brightness(2.6)' }, { filter: 'none' }], { duration: 420 }); if (e.part !== 'main') { effectBox(e); await wait(260); } return; }
+  if (e.e === 'play' && e.card && prev?.e !== 'check' && !prev?.e.startsWith('security')) return showcase(e.card, e.p);
+  if (e.e === 'hatch') return showcase(e.card, e.p);
+  if (e.e === 'digivolve') return showcase(e.card, e.p, names[e.uid]);
   if (e.e === 'reveal') { stage(`<div class="pair">${e.cards.slice(0, 5).map(c => fig(c.no)).join('')}</div><p>Revealed</p>`); await wait(1300); return stage(''); }
   if (e.e === 'switch') { $('arrow').innerHTML = ''; const a = el('p' + e.uid), b = el('p' + e.target); if (a && b) { arrow(a, b); await wait(600); } return; }
   if (e.e === 'attack') {
     const a = el('p' + e.uid), b = e.target === 'player' ? secOf(1 - e.p) : el('p' + e.target);
-    if (a && b) { arrow(a, b); await wait(750); }
-  } else if (e.e === 'battle' && names[e.a] && names[e.b]) { versus(names[e.a].no, names[e.b].no, e.dpA, e.dpB, e.dpA === e.dpB ? 'Both are deleted' : `${C(names[e.dpA > e.dpB ? e.a : e.b]).name} wins`); await wait(1500); stage('');
-  } else if (e.e === 'digivolve' && names[e.uid]) {
-    const to = C(e.card), big = to.level >= 5 || e.p === v.me;
-    stage(`<div class="evolve ${tint(e.p)}">${Array.from({ length: 16 }, (_, i) => `<i style="left:${i * 6.4}%;--t:${.5 + (i * 7 % 5) * .17}s"></i>`).join('')}<div class="two"><img class="a" src="${artOf(names[e.uid].no)}" alt=""><img class="b" src="${artOf(e.card.no)}" alt=""></div><p>${nm(e.uid)} digivolves to</p><p class="big">${esc(to.name)}</p></div>`);
-    await wait(big ? 1500 : 1150); stage('');
+    away(true); if (a && b) { arrow(a, b); a.classList.add('sus'); await wait(800); }
+  } else if (e.e === 'battle' && names[e.a] && names[e.b]) {
+    $('arrow').innerHTML = ''; const a = el('p' + e.a), b = el('p' + e.b);
+    if (a && b) await strike(a, b, e.dpA, e.dpB);
   } else if (e.e === 'check' || e.e === 'securityTrash') {
+    $('arrow').innerHTML = ''; stage('');
     const pl = [...secOf(e.p).querySelectorAll('i:not(.gone)')].at(-1);
-    if (pl) { stage(''); burst(pl, getComputedStyle(pl).getPropertyValue('--side'), 26); pl.classList.add('gone'); await wait(420); } stage(`${fig(e.card.no)}<p>Security check</p>`); await wait(C(e.card).kinds[0] === 'Digimon' ? 650 : 1500);
-  } else if (e.e === 'securityBattle' && names[e.uid]) { versus(names[e.uid].no, e.card.no, e.dpA, e.dpB, e.dpA > e.dpB ? 'Security check won' : `${C(names[e.uid]).name} is deleted`); await wait(1400);
-  } else if (e.e === 'option') { stage(`${fig(e.card.no)}<p>${esc(C(e.card).name)}</p>`); await wait(1100); stage('');
+    if (pl) { burst(pl, getComputedStyle(pl).getPropertyValue('--side'), 26); pl.classList.add('gone'); await wait(300); }
+    stage(`${fig(e.card.no)}<p>${e.e === 'check' ? 'Security check' : 'Security lost'}</p>`); await wait(C(e.card).kinds[0] === 'Digimon' ? 550 : 1300);
+  } else if (e.e === 'securityBattle' && names[e.uid]) { versus(names[e.uid].no, e.card.no, e.dpA, e.dpB, e.dpA > e.dpB ? 'Security check won' : `${C(names[e.uid]).name} loses`); await wait(1200);
+  } else if (e.e === 'option') { stage(`${fig(e.card.no)}<p>${esc(C(e.card).name)}</p>`); await wait(1200); stage('');
   } else if (e.e === 'delete' || e.e === 'leave') {
     stage(''); const d = el('p' + e.uid);
-    if (d) { burst(d, getComputedStyle(d).getPropertyValue('--side'), 46); d.animate([{ opacity: 1, filter: 'brightness(1)' }, { opacity: 0, filter: 'brightness(3)' }], { duration: 420, fill: 'forwards' }); await wait(520); }
+    if (d) { burst(d, getComputedStyle(d).getPropertyValue('--side'), 46); d.animate([{ opacity: 1, filter: 'brightness(1)' }, { opacity: 0, filter: 'brightness(3)' }], { duration: 300, fill: 'forwards' }); await wait(450); }
   }
 }
 async function after(e) {
   if (e.e === 'digivolve' || e.e === 'play' || e.e === 'buff') {
     const d = el('p' + e.uid)?.querySelector('.face');
     if (d && !calm) d.animate([{ filter: 'brightness(3.2)' }, { filter: 'none' }], { duration: 600 });
-    if (e.p !== v.me) await wait(700);
+    await wait(e.p !== v.me ? 500 : 120);
   } else if (e.e === 'turn') {
     $('turnBar')?.remove();
-    $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(e.p)}">${e.p === v.me ? 'Your turn' : "Bot's turn"}</div>`);
-    await wait(950); $('turnBar')?.remove();
+    $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(e.p)}"><span>${e.p === v.me ? 'Your turn' : "Bot's turn"}</span></div>`);
+    await wait(900); $('turnBar')?.remove();
   }
 }
-const act = id => busy || run(game.act(id));
+// Only a move that hands over the turn asks first.
+let asked = null;
+function act(id) {
+  if (busy) return;
+  const m = v.moves.find(x => x.id === id);
+  if (m.cost && m.memoryAfter < 0 && asked !== id && store.get('warn', '1') === '1') {
+    asked = id; const box = $('ask'); box.hidden = false; box.classList.remove('away');
+    box.innerHTML = `<div class="q"><h2>This may end your turn</h2><p>${esc(m.text)} for ${m.cost}. The bot gets ${-m.memoryAfter} memory.</p><div class="btns"><button class="mv" data-m="${esc(id)}">Confirm</button><button class="mv quiet" data-cancel>Cancel</button><button class="mv quiet" data-nowarn="${esc(id)}">Confirm, stop asking</button></div></div>`;
+    return gauge(m);
+  }
+  asked = null; peekField = false; return run(game.act(id));
+}
 async function run(steps) {
   const now = game;
   busy = true; skip = false; sel = peek = null; $('side').className = ''; $('arrow').innerHTML = ''; draw();
   for (const s of steps) {
     learn();
-    for (const e of s.events) { log(e); await before(e); if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve'].includes(e.e)) names[e.uid] = e.card; }
+    let prev;
+    for (const e of s.events) { log(e); await before(e, prev); prev = e; if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve'].includes(e.e)) names[e.uid] = e.card; }
     stage(''); $('arrow').innerHTML = '';
-    v = s.view; learn(); draw(true);
+    v = s.view; learn(); draw(true); launch = {}; $('hand').classList.toggle('away', !!v.attack);
     for (const e of s.events) { await after(e); if (now !== game) return; }
     if (s.events.length && v.active !== v.me) await wait(350);
     await new Promise(r => setTimeout(r));
@@ -273,7 +334,7 @@ addEventListener('pointermove', e => {
     const r = drag.s.getBoundingClientRect();
     if (drag.s.matches('.perm') && mine(drag.k).some(m => m.type === 'attack')) drag.g = document.createElement('i');   // attacks pull an arrow, cards travel with the finger
     else { drag.g = drag.s.cloneNode(true); drag.g.classList.add('ghost'); drag.g.style.width = r.width + 'px'; drag.g.style.height = r.height + 'px'; drag.w = r.width; }
-    document.body.append(drag.g); held = false; peek = null; sel = drag.k; draw(); el(drag.k)?.classList.add('lifted');
+    document.body.append(drag.g); held = false; peek = null; sel = drag.k; draw(); el(drag.k)?.classList.add('lifted'); $('hand').classList.add('away');
   }
   const m = aim(e.clientX, e.clientY);
   document.querySelectorAll('.aimed').forEach(x => x.classList.remove('aimed'));
@@ -282,14 +343,19 @@ addEventListener('pointermove', e => {
   else arrow(el(drag.k), t ? (spot(m) === 'player' ? t.querySelector('.plates') : t) : { getBoundingClientRect: () => new DOMRect(e.clientX, e.clientY, 0, 0) });
   gauge(m);
 });
-function letGo(m) { clearTimeout(hold); drag?.g?.remove(); const was = drag?.g; drag = null; if (!was) return; $('arrow').innerHTML = ''; dragged = true; if (m) act(m.id); else { sel = null; draw(); } }
+function letGo(m) { $('hand').classList.remove('away'); clearTimeout(hold); drag?.g?.remove(); const was = drag?.g; drag = null; if (!was) return; $('arrow').innerHTML = ''; dragged = true; if (m) act(m.id); else { sel = null; draw(); } }
 addEventListener('pointerup', e => letGo(drag?.g && aim(e.clientX, e.clientY)));
 addEventListener('pointercancel', () => letGo(null));
 $('board').addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('click', e => {
   if (dragged) { dragged = false; if (e.target.closest('#board')) return; }
+  const n = e.target.closest('[data-nowarn]');
+  if (n) { store.set('warn', '0'); return act(n.dataset.nowarn); }
+  if (e.target.closest('[data-cancel]')) { asked = null; sel = null; return draw(); }
+  if (e.target.closest('[data-peek]')) { peekField = !peekField; return ask(); }
   const m = e.target.closest('[data-m]');
   if (m) return act(m.dataset.m);
+  if (asked) { asked = null; sel = null; return draw(); }
   if (e.target.closest('#x')) { sel = peek = null; held = false; $('side').className = ''; return draw(); }
   if (e.target.closest('#again')) return load(last);
   const t = e.target.closest('[data-trash]');
@@ -323,7 +389,6 @@ async function load(how) {
   $('spots').value = how.spot || ''; document.body.classList.toggle('inspot', !!how.spot);
   run(game.begin());
 }
-const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) || d; } catch { return d; } }, set: (k, x) => { try { localStorage.setItem('digi.' + k, x); } catch { /* private mode */ } } };
 const deckName = d => `${d} ${DECKS[d].name}`;
 for (const [id, d] of [['deck0', 'ST1'], ['deck1', 'ST2']]) {
   $(id).innerHTML = Object.keys(DECKS).map(k => `<option value="${k}">${esc(deckName(k))}</option>`).join('');
@@ -332,5 +397,7 @@ for (const [id, d] of [['deck0', 'ST1'], ['deck1', 'ST2']]) {
 $('spots').innerHTML = '<option value="">Practice spot</option>' + Object.entries(SPOTS).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');
 $('spots').onchange = () => $('spots').value && load({ spot: $('spots').value });
 $('new').onclick = () => load({ decks: [$('deck0').value, $('deck1').value] });
+const pace = () => { speed = store.get('speed', '1') === '2' ? 2 : 1; document.body.style.setProperty('--sp', speed); $('speed').textContent = speed === 2 ? 'Fast' : 'Normal speed'; };
+$('speed').onclick = () => { store.set('speed', speed === 2 ? '1' : '2'); pace(); }; pace();
 window.report = () => game.report();      // seed, decks and moves, for replaying a bug
 load({ decks: [$('deck0').value, $('deck1').value] });
