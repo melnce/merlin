@@ -19,7 +19,7 @@ const KEEP = ['name', 'colors', 'kinds', 'level', 'dp', 'playCost', 'evoCosts', 
 const ui = dirname(fileURLToPath(import.meta.url)), root = dirname(ui), out = resolve(process.argv[2] || join(root, 'site'));
 
 await mkdir(join(out, 'pics'), { recursive: true });
-for (const f of ['index.html', 'style.css', 'table.js', 'match.js', 'bot.js', 'pics.js', 'world.js', 'fonts']) await cp(join(ui, f), join(out, f), { recursive: true });
+for (const f of ['index.html', 'style.css', 'table.js', 'match.js', 'bot.js', 'sound.js', 'pics.js', 'world.js', 'fonts']) await cp(join(ui, f), join(out, f), { recursive: true });
 execSync(`bun build src/index.ts --target=browser --minify --outfile=${JSON.stringify(join(out, 'engine.js'))}`, { cwd: root, stdio: 'inherit' });
 await writeFile(join(out, 'package.json'), '{"type":"module"}');
 const { DECKS } = await import(pathToFileURL(join(out, 'engine.js')));
