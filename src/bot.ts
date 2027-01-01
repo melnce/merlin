@@ -2,6 +2,7 @@
 import { KW } from './types.ts'
 import type { Game, Mv, Perm, Seat } from './types.ts'
 import { apply, clone, def, dpOf, legal, opp, perm, redeal, stats, topDef } from './core.ts'
+import { cardWorth, planOf, planValue } from './plans.ts'
 
 export type Level = 'random' | 'greedy' | 'search'
 export interface BotOptions { sims?: number; rnd?: () => number }
@@ -10,16 +11,18 @@ export interface BotOptions { sims?: number; rnd?: () => number }
 export function evaluate(g: Game, me: Seat): number {
   if (g.winner !== -1) return g.winner === me ? 1000 : -1000
   let v = (me === g.tp ? g.mem : -g.mem) * 0.35
+  const plan = planOf(g, me), board = plan ? plan.board ?? 0.45 : 1     // simple decks live by their board, tournament decks remove it every turn
   for (const s of [me, opp(me)]) {
     const p = g.pl[s]
     let x = p.hand.length * 0.9 + [0, 4, 7, 9.5, 11.5, 13][Math.min(5, p.sec.length)] + Math.max(0, p.sec.length - 5)
     for (const q of p.area) {
-      if (q.kind !== 'D') { x += q.kind === 'T' ? 2.5 : 1; continue }
+      if (q.kind !== 'D') { x += board * (q.kind === 'T' ? 2.5 : 1); continue }
       const t = stats(g, q)
-      x += 1 + t.dp / 2500 + (q.stack.length - 1) * 0.35 + (t.sa - 1) * 1.2 + (t.kw & KW.blocker ? 0.6 : 0) - (q.suspended ? 0.7 : 0)
+      x += board * (1 + t.dp / 2500 + (q.stack.length - 1) * 0.35 + (t.sa - 1) * 1.2 + (t.kw & KW.blocker ? 0.6 : 0) - (q.suspended ? 0.7 : 0))
     }
     if (p.raise) x += (topDef(g, p.raise).level ?? 2) * 0.8 + p.raise.stack.length * 0.2 - 1
     if (p.deck.length < 5) x -= (5 - p.deck.length) * 1.5
+    x += planValue(g, s)
     v += s === me ? x : -x
   }
   return v
@@ -55,6 +58,18 @@ function mainScore(g: Game, m: Mv): number {
   return 0
 }
 
+const LOSS = /to (delete|suspend|return|trash|place on top of security)/
+/** How good it is to choose this card for what the question asks. */
+function cardScore(g: Game, p: Seat, c: number, text: string): number {
+  const mine = (c < g.split ? 0 : 1) === p, lv = (def(g, c).level ?? 3) * 0.2
+  if (!mine) return 2 + lv
+  const w = cardWorth(g, p, c), held = g.pl[p].hand.includes(c)
+  if (/to trash$/.test(text)) return 4.5 + w.trash * 2 - (held ? w.hand : 1 + w.under)
+  if (/to place under/.test(text)) return 3.5 + w.under * 2 - (held ? w.hand * 0.5 : w.trash)
+  if (/hand$/.test(text)) return 2 + lv + (w.hand - 1.3) * 1.5
+  return 2 + lv + w.top * 0.5
+}
+
 /** Rule of thumb. Quick, with a little chance in it. */
 export function heuristic(g: Game, rnd: () => number): Mv {
   const list = legal(g), q = g.pend!, p = q.p
@@ -66,7 +81,7 @@ export function heuristic(g: Game, rnd: () => number): Mv {
   }
   const pick = (m: Mv) => (m.t === 'pick' ? m.o : undefined)
   switch (q.kind) {
-    case 'main': return best(m => mainScore(g, m), 2)
+    case 'main': { const plan = planOf(g, p)?.move; return best(m => mainScore(g, m) + (plan ? plan(g, m, p) : 0), 2) }
     case 'mulligan': { const lv = g.pl[p].hand.map(c => def(g, c).level); return list[lv.includes(3) && lv.includes(4) ? 0 : 1] }
     case 'breeding': {
       const x = g.pl[p].raise
@@ -79,9 +94,9 @@ export function heuristic(g: Game, rnd: () => number): Mv {
       return best(m => { const o = pick(m); if (o === undefined) return g.pl[p].sec.length ? 0 : -50; const x = perm(g, o)!, mine = dpOf(g, x); return mine > dp ? 5 : mine === dp ? 1 : -worth(g, x) * 0.5 }, 1)
     }
     case 'perm': case 'attack':
-      return best(m => { const o = pick(m); if (o === undefined) return 1; if (o < 0) return g.pl[opp(p)].sec.length ? 2 : 50; const x = perm(g, o); return !x ? 0 : x.owner === p ? 3 - worth(g, x) * 0.1 : 3 + worth(g, x) }, 2)
-    case 'choice': case 'would': return best(m => { const o = pick(m); return o === undefined || o === 0 ? 0 : 1 }, 1.5)
-    case 'card': return best(m => { const o = pick(m); return o === undefined ? 1 : 2 + (def(g, o).level ?? 3) * 0.2 }, 1.5)
+      return best(m => { const o = pick(m); if (o === undefined) return 1; if (o < 0) return g.pl[opp(p)].sec.length ? 2 : 50; const x = perm(g, o); return !x ? 0 : x.owner !== p ? 3 + worth(g, x) : LOSS.test(q.text) ? 3 - worth(g, x) * 0.5 : 3 + worth(g, x) * 0.3 + (x.suspended && /unsuspend$/.test(q.text) ? 3 : 0) }, 2)
+    case 'choice': case 'would': { const more = q.src < 0 ? 0 : planOf(g, p)?.yes?.(g, p, q.text, def(g, q.src).no) ?? 0; return best(m => { const o = pick(m); return o === undefined || o === 0 ? 0 : 1 + more }, 1.5) }
+    case 'card': return best(m => { const o = pick(m); return o === undefined ? 1 : cardScore(g, p, o, q.text) }, 1.5)
     default: return list[Math.floor(rnd() * list.length)]
   }
 }
