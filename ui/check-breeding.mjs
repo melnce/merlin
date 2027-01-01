@@ -28,7 +28,7 @@ if (tableOverride) await cp(tableOverride, join(dir, 'table.js'));
 let match = await readFile(join(dir, 'match.js'), 'utf8');
 const spots = `export const SPOTS = {
   mid: { name: 'Breeding check', memory: 10, turn: 7, players: [
-    { hand: ['ST1-11', 'ST1-09', 'ST1-05', 'ST1-13', 'ST1-16', 'ST1-03'], sec: ['ST1-12', 'ST1-02', 'ST1-15'], trash: ['ST1-02', 'ST1-05', 'ST1-13'], eggs: ['ST1-01', 'ST1-01'], deck: redDeck, raise: ['ST1-01', 'ST1-03', 'ST1-07'], area: [['ST1-01', 'ST1-03', 'ST1-07', 'ST1-09'], ['ST1-02'], ['ST1-12']] },
+    { hand: ['ST1-11', 'ST1-09', 'ST1-05', 'ST1-13', 'ST1-16', 'ST1-03'], sec: ['ST1-12', 'ST1-02', 'ST1-02'], trash: ['ST1-02', 'ST1-05', 'ST1-13'], eggs: ['ST1-01', 'ST1-01'], deck: redDeck, raise: ['ST1-01', 'ST1-03', 'ST1-07'], area: [['ST1-01', 'ST1-03', 'ST1-07', 'ST1-09'], ['ST1-02'], ['ST1-12']] },
     { hand: ['ST2-11', 'ST2-02'], sec: ['ST2-05', 'ST2-13', 'ST2-06', 'ST2-02'], trash: ['ST2-03'], eggs: ['ST2-01'], deck: blueDeck, raise: ['ST2-01'], area: [['ST2-07'], ['ST2-12']] }] },
   hatch: { name: 'Hatch check', memory: 10, turn: 7, players: [
     { hand: ['ST1-11', 'ST1-09', 'ST1-05', 'ST1-13', 'ST1-16', 'ST1-03'], sec: ['ST1-12', 'ST1-02', 'ST1-15'], trash: ['ST1-02'], eggs: ['ST1-01', 'ST1-01'], deck: redDeck, area: [['ST1-01', 'ST1-03', 'ST1-07', 'ST1-09'], ['ST1-02'], ['ST1-12']] },
@@ -68,6 +68,35 @@ async function hurry(page) {
     if (done) return;
     await page.waitForTimeout(100);
   }
+}
+
+// Answer an open #ask prompt so a bot attack / effect cannot stall the wait.
+// Prefer yellow targets, then Confirm / No effect / Cancel; never "View field".
+async function answerAsk(page) {
+  const open = await page.evaluate(() => {
+    const box = document.getElementById('ask');
+    return !!(box && !box.hidden && getComputedStyle(box).display !== 'none');
+  });
+  if (!open) return false;
+  const clickedTarget = await page.evaluate(() => {
+    const t = document.querySelector('#board .target, #board .perm.target, #board .lcd.target, #board .area.target, #board .wall.target');
+    if (!t) return false;
+    t.click();
+    return true;
+  });
+  if (clickedTarget) return true;
+  const btn = page.locator('#ask:not([hidden]) .mv').filter({ hasNotText: /^View field$/i });
+  const prefer = btn.filter({ hasText: /^(Confirm|No effect|Cancel)$/i }).first();
+  if (await prefer.isVisible().catch(() => false)) {
+    await prefer.click({ force: true });
+    return true;
+  }
+  const any = btn.first();
+  if (await any.isVisible().catch(() => false)) {
+    await any.click({ force: true });
+    return true;
+  }
+  return false;
 }
 
 async function dismissBanner(page) {
@@ -342,7 +371,10 @@ async function runAt(size) {
     });
     await page.getByRole('button', { name: 'Pass turn' }).click({ timeout: 10000 });
     let last = {};
-    for (let i = 0; i < 900; i++) {
+    let reachedBreeding = false;
+    let sawBreedBanner = false;
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
       last = await page.evaluate(() => ({
         banners: window.__breedBanners?.length || 0,
         breed: document.getElementById('board')?.classList.contains('breeding-step'),
@@ -351,18 +383,39 @@ async function runAt(size) {
         bar: document.getElementById('turnBar')?.textContent || '',
         status: document.getElementById('status')?.textContent || '',
         stage: document.getElementById('stage')?.classList.contains('on'),
+        ask: (() => { const a = document.getElementById('ask'); return !!(a && !a.hidden); })(),
         acts: [...document.querySelectorAll('#acts button')].map(b => b.textContent),
       }));
-      if (last.banners > 0 || /Breeding phase/i.test(last.bar)) break;
-      if (last.breed || last.skip) break;
-      // Always nudge while waiting: board clicks set skip during busy waits.
+      if (last.banners > 0 || /Breeding phase/i.test(last.bar)) sawBreedBanner = true;
+      if (last.breed || last.skip || sawBreedBanner) { reachedBreeding = true; break; }
+      if (last.ask) {
+        await answerAsk(page);
+        await page.waitForTimeout(60);
+        continue;
+      }
+      // Nudge busy waits (bot / Your turn / stage); do not tap away a breeding banner.
       if (!/Breeding phase/i.test(last.bar)) {
         await page.locator('#board').click({ position: { x: 20, y: 20 }, force: true }).catch(() => {});
       }
       await page.waitForTimeout(40);
     }
-    const sawBreedBanner = last.banners > 0 || /Breeding phase/i.test(last.bar || '');
-    ok('after undo-in-main, next breeding shows banner', sawBreedBanner, JSON.stringify(last));
+    // If we only caught the banner flash, wait briefly for the step itself.
+    if (sawBreedBanner && !last.breed && !last.skip) {
+      for (let i = 0; i < 40 && Date.now() < deadline; i++) {
+        last = await page.evaluate(() => ({
+          banners: window.__breedBanners?.length || 0,
+          breed: document.getElementById('board')?.classList.contains('breeding-step'),
+          skip: [...document.querySelectorAll('#acts button')].some(b => /Skip phase/i.test(b.textContent || '')),
+          bar: document.getElementById('turnBar')?.textContent || '',
+        }));
+        if (last.breed || last.skip) break;
+        await page.waitForTimeout(50);
+      }
+      reachedBreeding = !!(last.breed || last.skip || sawBreedBanner);
+    }
+    ok('reached the next breeding step', reachedBreeding, reachedBreeding ? undefined : JSON.stringify(last));
+    ok('its banner was shown', reachedBreeding && sawBreedBanner,
+      reachedBreeding ? (sawBreedBanner ? undefined : 'step reached without Breeding phase banner') : 'never reached breeding step');
   }
 
   await browser.close();
