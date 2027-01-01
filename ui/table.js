@@ -1,0 +1,336 @@
+// The table. It draws a View from engine/PROTOCOL.md and sends back a move id; it knows no rules.
+import { CARDS } from './cards.js';
+import { match, DECKS, SPOTS } from './match.js';
+import { loadSets, full, artOf } from './pics.js';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const C = ref => CARDS[ref.no];
+const col = ref => `--c:var(--${C(ref).colors[0].toLowerCase()})`;
+const pic = ref => `<img src="${artOf(ref.no)}" alt="" draggable="false">`;
+const whole = no => `<img class="full" src="${full(no)}" alt="${esc(CARDS[no].name)}">`;
+const rules = s => esc(s).replace(/\s*(＜.*?＞)/g, ' <span class="k w">$1</span>').replace(/[＜＞]/g, '').replace(/\[([^\]]+)\]/g, '<span class="k">$1</span>').replace(/\n+/g, '<br>');
+
+let game, v, sel = null, busy = false, skip = false, peek = null, sample, held = false;
+
+// ---------- which moves belong to what ----------
+const DIRECT = ['pick', 'block'];       // one tap is the whole move
+const key = m => DIRECT.includes(m.type) ? null : m.card !== undefined && m.type !== 'activate' ? 'c' + m.card : m.perm !== undefined ? 'p' + m.perm : null;
+const mine = k => v.moves.filter(m => key(m) === k);
+const spot = m => m.target === 'player' ? 'player' : m.target !== undefined ? 'p' + m.target : ['play', 'option', 'moveOut'].includes(m.type) ? 'area' : null;
+const onBoard = m => !DIRECT.includes(m.type) ? null : m.target !== undefined ? spot(m) : m.perm !== undefined && m.card === undefined ? 'p' + m.perm : null;
+const direct = k => busy ? undefined : v.moves.find(m => onBoard(m) === k);
+const asking = () => !busy && v.prompt && !['main', 'breeding', 'mulligan'].includes(v.prompt.kind) && v.moves.length > 0;
+const selMoves = () => sel && !busy ? mine(sel) : [];
+
+// ---------- drawing ----------
+const EGG = '<svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d2b1c" d="M5 1h4v1h1v2h1v2h1v4h-1v2h-1v1H4v-1H3v-2H2V6h1V4h1V2h1z"/><path fill="#b9cc8f" d="M5 2h4v2h1v2h1v1H9v1H7V7H5v1H3V6h1V4h1zM3 10h2V9h2v1h2V9h2v1h-1v2H4v-2z"/></svg>';
+const state = k => { const can = !busy && mine(k).length, tgt = selMoves().some(m => spot(m) === k) || direct(k) || v.prompt?.chosen.includes(+k.slice(1)) && k[0] === 'p'; return `${can && !sel ? 'can' : ''} ${tgt ? 'target' : ''} ${sel === k ? 'sel' : ''}`; };
+const KW = { CannotAttack: "Can't attack", CannotBlock: "Can't block" };
+const kws = p => p.keywords.length ? `<span class="kws">${p.keywords.slice(0, 2).map(x => `<span>${esc(KW[x] || x)}</span>`).join('')}</span>` : '';
+function permHtml(p) {
+  const k = 'p' + p.uid, c = C(p.top), more = p.under.length > 4 ? p.under.length - 3 : 0, show = more ? p.under.slice(0, 3) : p.under;
+  return `<button class="perm ${p.kind} l${p.level || 0} ${p.suspended ? 'sus' : ''} ${state(k)}" style="${col(p.top)}" data-k="${k}" data-fl="${p.top.id}" aria-label="${esc(c.name)}${p.dp ? ', ' + p.dp + ' DP' : ''}${p.suspended ? ', suspended' : ''}">` +
+    `<span class="face">${pic(p.top)}${p.securityAttack > 1 && p.kind === 'digimon' ? `<span class="chk" title="Checks ${p.securityAttack} security cards">${p.securityAttack}</span>` : ''}` +
+    kws(p) + (p.dp !== null && p.kind === 'digimon' ? `<span class="dp ${p.dp > p.baseDp ? 'up' : p.dp < p.baseDp ? 'down' : ''}">${p.dp}</span>` : '') + `<span class="bar ${c.name.length > 11 ? 'long' : ''}">${p.level ? `<i>${p.level}</i>` : ''}<span>${esc(c.name)}</span></span></span>` +
+    (show.length ? `<span class="line">${show.map(u => `<span style="${col(u)};background-image:url(${artOf(u.no)})"><b>${C(u).level || ''}</b><em>${esc(C(u).name)}</em>${C(u).inheritedEffectText ? '<u title="Has an inherited effect"></u>' : ''}</span>`).join('')}${more ? `<span style="--c:var(--black)"><em>+${more} more</em></span>` : ''}</span>` : '') + '</button>';
+}
+function digivice(p, opp) {
+  const b = p.breeding, k = b && 'p' + b.uid, go = !busy && !opp && v.moves.find(m => m.type === 'hatch' || m.type === 'moveOut');
+  return `<div class="dv">${b ? `<button class="lcd ${state(k)}" data-k="${k}" data-fl="${b.top.id}" aria-label="Breeding: ${esc(C(b.top).name)}">${pic(b.top)}</button>` : `<button class="lcd" data-k="${opp ? 'noeggs' : 'eggs'}" aria-label="Breeding area, empty">${p.eggCount ? EGG : ''}</button>`}` +
+    `<div class="dvl"><span>${b ? esc(C(b.top).name) : 'Eggs'}</span>${go ? `<button data-m="${esc(go.id)}">${go.type === 'hatch' ? 'Hatch' : 'Move out'}</button>` : `<span title="Digi-Eggs left">${b ? 'Lv' + b.level : p.eggCount}</span>`}</div></div>`;
+}
+function halfHtml(s) {
+  const p = v.players[s], opp = s !== v.me, n = p.security.count, hit = opp && (selMoves().some(m => m.target === 'player') || direct('player')), last = p.trash.at(-1);
+  const area = [...p.area.filter(x => x.kind === 'digimon'), ...p.area.filter(x => x.kind !== 'digimon')];
+  const wall = `<button class="wall ${hit ? 'target' : ''} ${hit && !n ? 'open' : ''}" data-k="${opp ? 'player' : 'mysec'}" aria-label="${opp ? "Bot's" : 'Your'} security, ${n} cards">${opp ? '<span class="who">Bot</span>' : ''}<b>${n}</b><span class="cap">Security</span><span class="plates">${Array.from({ length: Math.max(5, n) }, (_, i) => `<i class="${i < n ? '' : 'gone'}"></i>`).join('')}</span>${opp ? `<span class="mini" title="Cards in the bot's hand">${'<i class="back"></i>'.repeat(Math.min(p.handCount, 10))}</span><b title="Cards in the bot's hand">${p.handCount}</b>` : ''}</button>`;
+  const field = digivice(p, opp) + `<div class="area ${!opp && selMoves().some(m => spot(m) === 'area') ? 'target' : ''}" ${opp ? '' : 'data-k="area"'}>${area.map(permHtml).join('')}</div>` +
+    `<div class="piles"><div><div class="pl back" data-deck><b>${p.deckCount}</b></div><span class="cap">Deck</span></div><div><button class="pl ${last ? '' : 'empty'}" data-trash="${s}" aria-label="Trash, ${p.trash.length} cards">${last ? pic(last) : ''}<b>${p.trash.length}</b></button><span class="cap">Trash</span></div></div>`;
+  return land(s) + (opp ? wall + field : field + wall);
+}
+// The land: poles, islands and a mountain of the digital world, breaking into squares towards the gauge.
+function land(s) {
+  const up = s === v.me, sq = Array.from({ length: 90 }, (_, i) => { const a = (i * 137.5 + s * 61) % 1000, d = (i * i * 7.3) % 1, y = Math.pow(d, 2) * 95, z = 7 + (i % 4) * 5 * (1 - d); return `<rect x="${a | 0}" y="${(up ? y : 300 - y - z) | 0}" width="${z | 0}" height="${z | 0}"/>`; }).join('');
+  const pole = (x, y, h, r) => `<g transform="translate(${x} ${y}) rotate(${r})"><path d="M-3 0h6v${-h}h-6zM-22 ${-h + 10}h44v5h-44zM-16 ${-h + 24}h32v4h-32z"/></g>`;
+  return `<svg class="land" viewBox="0 0 1000 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="var(--f3)" opacity=".42"><path d="M560 300L640 190L662 200L700 96L716 120L738 60L760 130L778 112L820 206L846 192L930 300Z"/><path d="M0 300V250Q120 210 250 252T520 262T760 250T1000 240V300Z"/>${pole(120, 250, 130, -5)}${pole(255, 262, 104, 4)}${pole(376, 268, 80, -3)}<path d="M104 132Q190 190 248 170Q320 214 374 200M132 130Q200 184 262 168" fill="none" stroke="var(--f3)" stroke-width="2"/><path d="M420 96h120l-22 20h-14l-16 22l-20-16l-22 6z"/></g><g fill="var(--dark)" opacity=".55">${sq}</g></svg>`;
+}
+function handHtml() {
+  const h = v.players[v.me].hand || [];
+  return h.map(r => {
+    const c = C(r), k = 'c' + r.id, can = !busy && mine(k).length, e = c.evoCosts?.[0];
+    return `<button class="hc ${sel === k ? 'sel' : can && !sel ? 'can' : ''} ${can || busy || v.active !== v.me || v.phase !== 'main' ? '' : 'no'}" style="--n:${h.length};${col(r)}" data-k="${k}" data-fl="${r.id}" aria-label="${esc(c.name)}">${pic(r)}` +
+      (c.playCost !== undefined ? `<span class="cost">${c.playCost}</span>` : '') + (e ? `<span class="evo" title="Digivolve cost">${e.memoryCost}</span>` : '') +
+      `<span class="dp">${c.dp || c.kinds[0]}</span><span class="bar ${c.name.length > 11 ? 'long' : ''}">${c.level ? `<i>${c.level}</i>` : ''}<span>${esc(c.name)}</span></span></button>`;
+  }).join('');
+}
+// The gauge fills from 0 towards whoever holds memory. A preview stripes what a move spends and what it hands over.
+function gauge(hot) {
+  const now = v.memory, cost = selMoves().filter(m => m.cost && m.memoryAfter !== undefined), to = (hot?.cost ? hot : cost.length === 1 ? cost[0] : null)?.memoryAfter;
+  const colors = [game.colors[v.me], game.colors[1 - v.me]];
+  $('track').innerHTML = Array.from({ length: 21 }, (_, i) => {
+    const m = 10 - i, c = [m ? 'c-' + colors[m > 0 ? 0 : 1] : 'z'];
+    if (now > 0 ? m > 0 && m < now : m < 0 && m > now) c.push('on');
+    if (to !== undefined) { if (m > Math.max(to, 0) && m <= now) c.push('spend'); if (m < 0 && m >= to) c.push('give'); if (m === to) c.push('end'); }
+    if (m === now) c.push('now');
+    return `<i class="${c.join(' ')}">${Math.abs(m)}</i>`;
+  }).join('');
+  status(to);
+}
+const PHASE = { mulligan: 'Opening hand', unsuspend: 'Unsuspend', draw: 'Draw', breeding: 'Breeding phase', main: 'Main phase', end: 'End of turn', over: 'Game over' };
+function status(to) {
+  const you = v.active === v.me;
+  const hint = busy ? '' : to !== undefined ? (to < 0 ? `Ends your turn, bot gets ${-to}` : `Leaves you ${to} memory`) : v.phase === 'mulligan' ? 'You can redraw it once.' : asking() ? 'Your choice' : sel && selMoves().length ? 'Choose a yellow target.' : you && v.phase === 'main' ? 'Swipe or tap a yellow card.' : '';
+  $('status').innerHTML = `${v.phase === 'mulligan' ? 'Opening hand' : you ? 'Your turn' : "Bot's turn"}<small class="${to < 0 ? 'warn' : ''}">${esc(hint || PHASE[v.phase])}</small>`;
+}
+function draw(flip = false) {
+  const old = {};
+  if (flip) document.querySelectorAll('[data-fl]').forEach(e => { old[e.dataset.fl] = e.getBoundingClientRect(); });
+  const opp = 1 - v.me;
+  $('half1').innerHTML = halfHtml(opp); $('half0').innerHTML = halfHtml(v.me); $('hand').innerHTML = handHtml();
+  gauge(); detail(); ask();
+  const loose = busy || asking() ? [] : v.moves.filter(m => key(m) === null && m.type !== 'hatch');
+  $('acts').innerHTML = loose.map(m => `<button data-m="${esc(m.id)}" class="${['pass', 'skip', 'mulligan'].includes(m.type) ? 'quiet' : ''}">${esc({ skip: 'Skip breeding', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text)}</button>`).join('');
+  $('undo').disabled = busy || !game.canUndo?.();
+  if (flip && !calm) document.querySelectorAll('[data-fl]').forEach(e => {
+    const b = e.getBoundingClientRect(), half = e.closest('#half1') ? 'half1' : 'half0';
+    const a = old[e.dataset.fl] || (e.matches('.hc') ? $(half).querySelector('[data-deck]') : half === 'half1' ? $(half).querySelector('.mini') : null)?.getBoundingClientRect();
+    if (!a || Math.hypot(a.x - b.x, a.y - b.y) < 3) return;
+    e.animate([{ transform: `translate(${a.x - b.x}px,${a.y - b.y}px) scale(${Math.min(1.4, Math.max(.4, a.width / b.width))})`, transformOrigin: '0 0', zIndex: 5 }, { transform: 'none', transformOrigin: '0 0', zIndex: 5 }], { duration: 340, easing: 'cubic-bezier(.2,.8,.3,1)' });
+  });
+}
+
+// A choice inside an effect, or a block. Cards to pick are shown here; Digimon are picked on the board.
+function ask() {
+  const box = $('ask'), on = asking(); box.hidden = !on;
+  if (!on) { box.innerHTML = ''; return; }
+  const p = v.prompt, src = p.source, known = id => [...v.players.flatMap(x => [...x.trash, ...(x.hand || []), ...[x.breeding, ...x.area].filter(Boolean).flatMap(y => [y.top, ...y.under])]), ...v.resolving, ...v.players.flatMap(x => x.security.faceUp.map(f => f.card))].find(r => r.id === id);
+  const cards = v.moves.filter(m => m.card !== undefined && known(m.card)), rest = v.moves.filter(m => !cards.includes(m) && !onBoard(m)), onb = v.moves.some(onBoard);
+  const t = src && (C(src).effectText || C(src).inheritedEffectText);
+  box.innerHTML = `${src ? `<div class="src">${whole(src.no)}</div>` : ''}<div class="q"><h2>${p.kind === 'block' ? 'Block the attack?' : esc(src ? C(src).name : p.text)}</h2><p>${p.kind === 'block' ? 'Tap a yellow Digimon to block with it.' : (src ? esc(p.text) + (/[?.!]$/.test(p.text) ? ' ' : '. ') : '') + (onb ? 'Tap a yellow target.' : '') + (p.max > 1 ? ` ${p.chosen.length} of ${p.max} chosen.` : '')}</p>${t && p.kind !== 'block' ? `<p class="fx">${rules(t)}</p>` : ''}` +
+    `${cards.length ? `<div class="opts">${cards.map(m => `<button data-m="${esc(m.id)}" aria-label="${esc(m.text)}">${whole(known(m.card).no)}</button>`).join('')}</div>` : ''}` +
+    `${rest.length ? `<div class="btns">${rest.map(m => `<button class="mv ${['done', 'noBlock'].includes(m.type) ? 'quiet' : ''}" data-m="${esc(m.id)}">${esc(m.text)}</button>`).join('')}</div>` : ''}</div>`;
+  if (v.attack) { const a = el('p' + v.attack.attacker), b = v.attack.target === 'player' ? secOf(1 - v.players.findIndex(x => x.area.some(y => y.uid === v.attack.attacker))) : el('p' + v.attack.target); if (a && b) arrow(a, b); }
+}
+
+// ---------- side panel ----------
+function find(k) {
+  for (const p of v.players) for (const x of [p.breeding, ...p.area]) if (x && 'p' + x.uid === k) return x;
+  const c = (v.players[v.me].hand || []).find(r => 'c' + r.id === k);
+  return c && { top: c, under: [] };
+}
+function detail(trashOf) {
+  const box = $('detail'), k = sel || peek, p = k && find(k);
+  if (trashOf !== undefined) {
+    const t = v.players[trashOf].trash;
+    box.innerHTML = `<button id="x" aria-label="Close">✕</button><h2>${trashOf === v.me ? 'Your' : "Bot's"} trash</h2><div class="grid">${[...t].reverse().map(r => whole(r.no)).join('')}</div>`;
+    $('side').className = 'open'; return;
+  }
+  // On small screens a tap only lights up the targets; the sheet comes with a hold, or when a move has no place to tap.
+  const loose = sel && (!selMoves().length || selMoves().some(m => !spot(m)));
+  if (sel) $('side').classList.remove('log');
+  $('side').classList.toggle('open', !!sel && (held || loose) || $('side').classList.contains('log'));
+  if (!p) { box.innerHTML = ''; return; }
+  const c = C(p.top), e = c.evoCosts?.[0], ms = sel && !busy ? mine(sel) : [];
+  box.innerHTML = `<button id="x" aria-label="Close">✕</button><div class="top"><div>${whole(p.top.no)}</div><div><h2>${esc(c.name)}</h2><div class="facts">${[c.level && 'Level ' + c.level, ...(c.types || [])].filter(Boolean).join(', ') || c.kinds[0]}${p.dp || c.dp ? `<b>${p.dp || c.dp} DP</b>` : ''}${p.baseDp && p.dp !== p.baseDp ? `<span>${p.baseDp} printed</span><br>` : ''}${p.securityAttack > 1 ? `Checks ${p.securityAttack} security cards<br>` : ''}${c.playCost !== undefined ? `Play cost ${c.playCost}<br>` : ''}${e ? `Digivolve ${e.memoryCost} from ${e.color.toLowerCase()} level ${e.level}` : ''}</div></div></div>` +
+    (ms.length ? `<div class="mvs">${ms.map(m => `<button class="mv" data-m="${esc(m.id)}"><span>${esc(m.text)}</span><span>${m.cost !== undefined && ['play', 'option', 'digivolve'].includes(m.type) ? 'Cost ' + m.cost : ''}</span></button>`).join('')}</div>` : '') +
+    (p.keywords?.length ? `<p>${p.keywords.map(x => `<span class="k w">${esc(KW[x] || x)}</span>`).join(' ')}</p>` : '') + (c.effectText ? `<p>${rules(c.effectText)}</p>` : '') + (c.inheritedEffectText ? `<h3>Inherited effect</h3><p>${rules(c.inheritedEffectText)}</p>` : '') + (c.securityEffectText ? `<p>${rules(c.securityEffectText)}</p>` : '') +
+    (p.under.length ? `<h3>Digivolution cards</h3>${p.under.map(u => `<div class="inh" style="${col(u)}">${pic(u)}<div><b>${esc(C(u).name)}</b>${rules(C(u).inheritedEffectText || 'No inherited effect.')}</div></div>`).join('')}` : '');
+}
+
+// ---------- playing out a step ----------
+const wait = ms => new Promise(r => { const t0 = performance.now(), go = () => skip || performance.now() - t0 >= (calm ? ms * .7 : ms) ? r() : setTimeout(go, 30); go(); });
+const el = k => document.querySelector(`[data-k="${k}"]`);
+const secOf = s => $(s === v.me ? 'half0' : 'half1').querySelector('.plates');
+function arrow(a, b) {
+  const o = $('board').getBoundingClientRect(), m = e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2 - o.x, r.y + Math.min(r.height, 150) / 2 - o.y]; };
+  const [x, y] = m(a), [X, Y] = m(b), cx = (x + X) / 2 + (Y - y) * .18, cy = (y + Y) / 2 - (X - x) * .18, t = Math.atan2(Y - cy, X - cx), h = d => `${X - 30 * Math.cos(t + d)} ${Y - 30 * Math.sin(t + d)}`;
+  $('arrow').innerHTML = `<path d="M${x} ${y}Q${cx} ${cy} ${X - 18 * Math.cos(t)} ${Y - 18 * Math.sin(t)}" fill="none" stroke="#11141c" stroke-width="15" stroke-linecap="round" opacity=".6"/><path d="M${x} ${y}Q${cx} ${cy} ${X - 18 * Math.cos(t)} ${Y - 18 * Math.sin(t)}" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/><path d="M${X} ${Y}L${h(.5)}L${h(-.5)}Z" fill="#fff"/>`;
+}
+const stage = html => { $('stage').innerHTML = html; $('stage').classList.toggle('on', !!html); };
+const fig = (no, dp, lose) => `<figure class="${lose ? 'lose' : ''}">${whole(no)}${dp ? `<figcaption>${dp}</figcaption>` : ''}</figure>`;
+const versus = (a, b, x, y, text) => stage(`<div class="pair">${fig(a, x, x <= y)}${fig(b, y, y <= x)}</div><p>${esc(text)}</p>`);
+const names = {};
+const learn = () => v.players.forEach(p => [p.breeding, ...p.area].forEach(x => { if (x) names[x.uid] = x.top; }));
+const nm = u => esc(names[u] ? C(names[u]).name : 'Digimon');
+
+function log(e) {
+  const me = e.p === v.me, w = (a, b) => me ? `You ${a}` : `Bot ${b}`, c = e.card && esc(C(e.card).name);
+  const who = me ? 'Your' : "Bot's";
+  const t = {
+    turn: () => `Turn ${e.turn}, ${me ? 'yours' : 'bot'}`, play: () => `${w('play', 'plays')} ${c}${e.cost ? ` for ${e.cost}` : ' for free'}.`, option: () => `${w('use', 'uses')} ${c} for ${e.cost}.`,
+    hatch: () => `${w('hatch', 'hatches')} ${c}.`, moveOut: () => `${who} ${nm(e.uid)} moves to the battle area.`, digivolve: () => `${who} ${nm(e.uid)} digivolves into ${c} for ${e.cost}.`,
+    attack: () => `${who} ${nm(e.uid)} attacks ${e.target === 'player' ? 'security' : nm(e.target)}.`, block: () => `${who} ${nm(e.uid)} blocks.`, battle: () => `${nm(e.a)} ${e.dpA} against ${nm(e.b)} ${e.dpB}.`,
+    check: () => `${c} is checked from ${me ? 'your' : "the bot's"} security.`, securityBattle: () => `${nm(e.uid)} ${e.dpA} against ${c} ${e.dpB}.`, delete: () => `${who} ${c} is deleted.`,
+    effect: () => e.part === 'main' ? '' : `${esc(e.name)}'s effect activates.`, mulligan: () => `${w('draw', 'draws')} a new opening hand.`, leave: () => `${c} leaves the field${e.to === 'hand' ? ' and returns to the hand' : ''}.`, toHand: () => c ? `${c} goes to ${me ? 'your' : "the bot's"} hand.` : '', securityTrash: () => `${c} is trashed from ${me ? 'your' : "the bot's"} security.`, trashTop: () => `${c} is trashed from the top of ${nm(e.uid)}.`, reveal: () => `${w('reveal', 'reveals')} ${e.cards.map(x => esc(C(x).name)).join(', ')}.`, switch: () => '', pass: () => `${w('pass', 'passes')} the turn.`, trashUnder: () => `${c} is trashed from under ${nm(e.uid)}.`, unsuspend: () => v.phase === 'main' && e.p === v.active ? `${nm(e.uid)} unsuspends.` : '',
+    buff: () => e.kind === 'dp' ? `${nm(e.uid)} gets ${e.value > 0 ? '+' : ''}${e.value} DP.` : '', win: () => (me ? 'You win the game' : 'The bot wins the game') + (e.reason === 'deckout' ? ', the other deck is empty.' : '.'),
+  }[e.e]?.();
+  if (!t) return;
+  $('log').insertAdjacentHTML('beforeend', `<li class="${e.e === 'turn' ? 't' : me ? '' : 'o'}">${t}</li>`);
+  $('logBox').scrollTop = 1e6;
+}
+const tint = s => 'c-' + game.colors[s];
+function burst(box, colour, n = 34) {                // breaks something into data squares
+  if (calm || !box) return;
+  const o = $('board').getBoundingClientRect(), r = box.getBoundingClientRect();
+  for (let i = 0; i < n; i++) {
+    const d = document.createElement('i'), z = 5 + Math.random() * 13;
+    d.className = 'bit'; d.style.cssText = `left:${r.x - o.x + Math.random() * r.width}px;top:${r.y - o.y + Math.random() * r.height}px;width:${z}px;height:${z}px;background:${i % 3 ? colour : '#fff'}`;
+    $('board').append(d);
+    d.animate([{ transform: 'none', opacity: 1 }, { transform: `translate(${(Math.random() - .5) * 90}px,${-50 - Math.random() * 130}px) scale(.3)`, opacity: 0 }], { duration: 600 + Math.random() * 500, easing: 'ease-out' }).onfinish = () => d.remove();
+  }
+}
+async function before(e) {
+  if (e.e === 'effect' && names[e.uid]) { const d = el('p' + e.uid)?.querySelector('.face'); if (d && !calm) { d.animate([{ filter: 'none' }, { filter: 'brightness(1.8)', transform: 'scale(1.07)' }, { filter: 'none' }], { duration: 380 }); await wait(300); } return; }
+  if (e.e === 'reveal') { stage(`<div class="pair">${e.cards.slice(0, 5).map(c => fig(c.no)).join('')}</div><p>Revealed</p>`); await wait(1300); return stage(''); }
+  if (e.e === 'switch') { $('arrow').innerHTML = ''; const a = el('p' + e.uid), b = el('p' + e.target); if (a && b) { arrow(a, b); await wait(600); } return; }
+  if (e.e === 'attack') {
+    const a = el('p' + e.uid), b = e.target === 'player' ? secOf(1 - e.p) : el('p' + e.target);
+    if (a && b) { arrow(a, b); await wait(750); }
+  } else if (e.e === 'battle' && names[e.a] && names[e.b]) { versus(names[e.a].no, names[e.b].no, e.dpA, e.dpB, e.dpA === e.dpB ? 'Both are deleted' : `${C(names[e.dpA > e.dpB ? e.a : e.b]).name} wins`); await wait(1500); stage('');
+  } else if (e.e === 'digivolve' && names[e.uid]) {
+    const to = C(e.card), big = to.level >= 5 || e.p === v.me;
+    stage(`<div class="evolve ${tint(e.p)}">${Array.from({ length: 16 }, (_, i) => `<i style="left:${i * 6.4}%;--t:${.5 + (i * 7 % 5) * .17}s"></i>`).join('')}<div class="two"><img class="a" src="${artOf(names[e.uid].no)}" alt=""><img class="b" src="${artOf(e.card.no)}" alt=""></div><p>${nm(e.uid)} digivolves to</p><p class="big">${esc(to.name)}</p></div>`);
+    await wait(big ? 1500 : 1150); stage('');
+  } else if (e.e === 'check' || e.e === 'securityTrash') {
+    const pl = [...secOf(e.p).querySelectorAll('i:not(.gone)')].at(-1);
+    if (pl) { stage(''); burst(pl, getComputedStyle(pl).getPropertyValue('--side'), 26); pl.classList.add('gone'); await wait(420); } stage(`${fig(e.card.no)}<p>Security check</p>`); await wait(C(e.card).kinds[0] === 'Digimon' ? 650 : 1500);
+  } else if (e.e === 'securityBattle' && names[e.uid]) { versus(names[e.uid].no, e.card.no, e.dpA, e.dpB, e.dpA > e.dpB ? 'Security check won' : `${C(names[e.uid]).name} is deleted`); await wait(1400);
+  } else if (e.e === 'option') { stage(`${fig(e.card.no)}<p>${esc(C(e.card).name)}</p>`); await wait(1100); stage('');
+  } else if (e.e === 'delete' || e.e === 'leave') {
+    stage(''); const d = el('p' + e.uid);
+    if (d) { burst(d, getComputedStyle(d).getPropertyValue('--side'), 46); d.animate([{ opacity: 1, filter: 'brightness(1)' }, { opacity: 0, filter: 'brightness(3)' }], { duration: 420, fill: 'forwards' }); await wait(520); }
+  }
+}
+async function after(e) {
+  if (e.e === 'digivolve' || e.e === 'play' || e.e === 'buff') {
+    const d = el('p' + e.uid)?.querySelector('.face');
+    if (d && !calm) d.animate([{ filter: 'brightness(3.2)' }, { filter: 'none' }], { duration: 600 });
+    if (e.p !== v.me) await wait(700);
+  } else if (e.e === 'turn') {
+    $('turnBar')?.remove();
+    $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(e.p)}">${e.p === v.me ? 'Your turn' : "Bot's turn"}</div>`);
+    await wait(950); $('turnBar')?.remove();
+  }
+}
+const act = id => busy || run(game.act(id));
+async function run(steps) {
+  const now = game;
+  busy = true; skip = false; sel = peek = null; $('side').className = ''; $('arrow').innerHTML = ''; draw();
+  for (const s of steps) {
+    learn();
+    for (const e of s.events) { log(e); await before(e); if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve'].includes(e.e)) names[e.uid] = e.card; }
+    stage(''); $('arrow').innerHTML = '';
+    v = s.view; learn(); draw(true);
+    for (const e of s.events) { await after(e); if (now !== game) return; }
+    if (s.events.length && v.active !== v.me) await wait(350);
+    await new Promise(r => setTimeout(r));
+    if (now !== game) return;
+    skip = false;
+  }
+  busy = false;
+  if (v.moves.length === 1 && v.moves[0].type === 'skip') return act(v.moves[0].id);   // nothing to breed: straight to the main phase
+  if (innerWidth > 1080) { const me = v.players[v.me], first = me.area[0]; peek = first ? 'p' + first.uid : me.hand?.length ? 'c' + me.hand[0].id : null; }
+  draw();
+  if (v.winner !== null) stage(`<p class="big">${v.winner === v.me ? 'You win' : 'The bot wins'}</p><button class="mv" style="width:auto" id="again">Play again</button>`);
+}
+
+// ---------- input ----------
+function pick(k) {                      // a tap on a card or a zone
+  if (busy) return;
+  const t = selMoves().find(m => spot(m) === k);
+  if (t) return act(t.id);
+  if (k === 'eggs') { const h = v.moves.find(m => m.type === 'hatch'); return h && act(h.id); }
+  const d = direct(k); if (d) return act(d.id);
+  sel = sel === k || !find(k) ? null : k; peek = null; held = false;
+  draw();
+}
+let drag = null, dragged = false, hold = 0;
+$('board').addEventListener('pointerdown', e => {
+  dragged = false; clearTimeout(hold);
+  if (busy) { skip = true; return; }
+  const s = e.target.closest('.hc,.perm,.lcd'), k = s?.dataset.k;
+  if (!s || e.button || !find(k)) return;
+  hold = setTimeout(() => { if (drag?.g || busy) return; drag = null; dragged = true; sel = k; peek = null; held = true; draw(); }, 420);   // hold to read a card
+  if (mine(k).some(spot)) drag = { s, k, x: e.clientX, y: e.clientY };
+});
+// The closest legal target to the finger wins, so a swipe does not have to be exact.
+function aim(x, y) {
+  let best = null, d = 130;
+  for (const m of mine(drag.k)) {
+    const k = spot(m), box = k && (k === 'player' ? $('half1') : el(k))?.getBoundingClientRect();
+    if (!box) continue;
+    const r = Math.hypot(Math.max(box.x - x, 0, x - box.right), Math.max(box.y - y, 0, y - box.bottom)) + (k === 'area' ? 24 : k === 'player' ? 18 : 0);
+    if (r < d) { d = r; best = m; }
+  }
+  return best;
+}
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (!drag.g) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 9) return;
+    clearTimeout(hold);
+    const r = drag.s.getBoundingClientRect();
+    if (drag.s.matches('.perm') && mine(drag.k).some(m => m.type === 'attack')) drag.g = document.createElement('i');   // attacks pull an arrow, cards travel with the finger
+    else { drag.g = drag.s.cloneNode(true); drag.g.classList.add('ghost'); drag.g.style.width = r.width + 'px'; drag.g.style.height = r.height + 'px'; drag.w = r.width; }
+    document.body.append(drag.g); held = false; peek = null; sel = drag.k; draw(); el(drag.k)?.classList.add('lifted');
+  }
+  const m = aim(e.clientX, e.clientY);
+  document.querySelectorAll('.aimed').forEach(x => x.classList.remove('aimed'));
+  const t = m && el(spot(m)); t?.classList.add('aimed');
+  if (drag.w) { drag.g.style.left = e.clientX - drag.w / 2 + 'px'; drag.g.style.top = e.clientY - 70 + 'px'; }
+  else arrow(el(drag.k), t ? (spot(m) === 'player' ? t.querySelector('.plates') : t) : { getBoundingClientRect: () => new DOMRect(e.clientX, e.clientY, 0, 0) });
+  gauge(m);
+});
+function letGo(m) { clearTimeout(hold); drag?.g?.remove(); const was = drag?.g; drag = null; if (!was) return; $('arrow').innerHTML = ''; dragged = true; if (m) act(m.id); else { sel = null; draw(); } }
+addEventListener('pointerup', e => letGo(drag?.g && aim(e.clientX, e.clientY)));
+addEventListener('pointercancel', () => letGo(null));
+$('board').addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('click', e => {
+  if (dragged) { dragged = false; if (e.target.closest('#board')) return; }
+  const m = e.target.closest('[data-m]');
+  if (m) return act(m.dataset.m);
+  if (e.target.closest('#x')) { sel = peek = null; held = false; $('side').className = ''; return draw(); }
+  if (e.target.closest('#again')) return load(last);
+  const t = e.target.closest('[data-trash]');
+  if (t && !busy) { sel = null; draw(); return detail(+t.dataset.trash); }
+  const k = e.target.closest('#board [data-k]');
+  if (k) pick(k.dataset.k); else if (e.target.closest('#board') && sel && !busy) { sel = null; draw(); }
+});
+document.addEventListener('pointerover', e => {
+  if (busy || e.pointerType !== 'mouse' || drag) return;
+  const b = e.target.closest('[data-m]');
+  if (b) return gauge(v.moves.find(m => m.id === b.dataset.m));
+  const k = e.target.closest('#board [data-k]')?.dataset.k;
+  if (sel) return gauge(selMoves().find(m => spot(m) === k));
+  if (k && k !== peek && find(k) && innerWidth > 1080) { peek = k; detail(); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !busy) { sel = null; $('side').className = ''; draw(); } });
+$('undo').onclick = () => { game.undo(); $('arrow').innerHTML = ''; sel = null; v = game.view(); stage(''); draw(true); $('log').insertAdjacentHTML('beforeend', '<li>You take the last move back.</li>'); };
+$('logBtn').onclick = () => { const s = $('side'), on = s.classList.contains('log'); sel = null; s.className = on ? '' : 'open log'; $('logBox').scrollTop = 1e6; };
+$('undo').title = 'Take back your last move';
+let last;
+async function load(how) {
+  last = how; busy = true; skip = true;
+  const g = game = match(how);
+  $('ask').hidden = true; $('side').className = ''; $('arrow').innerHTML = '';
+  const bar = x => stage(`<p>Loading cards</p><progress max="1" value="${x}"></progress>`); bar(0);
+  try { await loadSets(g.sets, no => CARDS[no].kinds[0] === 'Tamer' || CARDS[no].kinds[0] === 'Option', x => g === game && bar(x)); } catch (e) { console.warn('pictures', e); }
+  if (g !== game) return;
+  stage(''); v = game.view(); sel = peek = null; for (const k in names) delete names[k];
+  $('half0').className = `half me ${tint(v.me)}`; $('half1').className = `half opp ${tint(1 - v.me)} ${game.colors[0] === game.colors[1] ? 'mirror' : ''}`;
+  $('log').innerHTML = how.spot ? `<li class="t">Turn ${v.turn}, yours</li>` : '';
+  $('spots').value = how.spot || ''; document.body.classList.toggle('inspot', !!how.spot);
+  run(game.begin());
+}
+const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) || d; } catch { return d; } }, set: (k, x) => { try { localStorage.setItem('digi.' + k, x); } catch { /* private mode */ } } };
+const deckName = d => `${d} ${DECKS[d].name}`;
+for (const [id, d] of [['deck0', 'ST1'], ['deck1', 'ST2']]) {
+  $(id).innerHTML = Object.keys(DECKS).map(k => `<option value="${k}">${esc(deckName(k))}</option>`).join('');
+  const was = store.get(id, d); $(id).value = DECKS[was] ? was : d; $(id).onchange = () => store.set(id, $(id).value);
+}
+$('spots').innerHTML = '<option value="">Practice spot</option>' + Object.entries(SPOTS).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');
+$('spots').onchange = () => $('spots').value && load({ spot: $('spots').value });
+$('new').onclick = () => load({ decks: [$('deck0').value, $('deck1').value] });
+window.report = () => game.report();      // seed, decks and moves, for replaying a bug
+load({ decks: [$('deck0').value, $('deck1').value] });

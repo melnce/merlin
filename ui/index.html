@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Digimon play table</title>
+<meta name="claude:search" content="A play table for the Digimon Card Game against a simple bot, like an online card battler or sandbox. Tap or drag cards to play, digivolve and attack, and watch the memory gauge move. Two digital lands in the deck colours meet at the memory gauge, with a Digivice for the breeding area, security as a firewall, real card pictures, an analyzer for card details and a game log. Pick any of the eight first starter decks for both sides, or start from a practice position.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#eceff3">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Digimon play table</h1>
+  <div id="setup">
+    <label>You <select id="deck0"></select></label>
+    <label>Bot <select id="deck1"></select></label>
+    <button id="new">New game</button>
+    <select id="spots" aria-label="Practice spot"></select>
+  </div>
+  <span class="gap"></span>
+  <button id="undo">Undo</button>
+  <button id="logBtn">Log</button>
+</header>
+<main>
+  <div id="board">
+    <div class="half opp" id="half1"></div>
+    <section id="mid" aria-label="Memory gauge">
+      <div id="status" aria-live="polite"></div>
+      <div id="track"></div>
+      <div id="acts"></div>
+    </section>
+    <div class="half me" id="half0"></div>
+    <div id="hand" aria-label="Your hand"></div>
+    <div id="ask" hidden></div>
+    <svg id="arrow" aria-hidden="true"></svg>
+    <div id="stage" aria-live="polite"></div>
+  </div>
+  <aside id="side">
+    <div id="detail"></div>
+    <section id="logBox"><h2>Game log</h2><ol id="log"></ol></section>
+  </aside>
+</main>
+<script type="module" src="table.js"></script>
+</body>
+</html>
