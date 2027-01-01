@@ -208,7 +208,7 @@ progress{width:220px;accent-color:var(--go)}
 #ask .opts span{position:relative;width:78px}#ask .off{filter:grayscale(1) brightness(.6)}#ask .had b{position:absolute;inset:0;display:grid;place-items:center;font:800 2.6rem/1 var(--cond);color:#fff;background:#11141c99;border-radius:6px}
 #turnBar{position:absolute;z-index:6;left:0;right:0;top:50%;translate:0 -50%;padding:.2em;text-align:center;font:800 clamp(2.4rem,6vw,4.4rem)/1 var(--cond);background:linear-gradient(90deg,#0a0e1800,var(--f2) 18% 82%,#0a0e1800);color:#fff;text-shadow:0 4px 14px #000a;pointer-events:none;animation:sweep calc(.95s/var(--sp)) both}#turnBar span{display:inline-block;transform:skewX(-10deg)}
 /* Breeding step: dim the table except the Digivice, Skip phase, and the hint line */
-#board.breeding-step .half.opp,#board.breeding-step .half.me > :not(.dv),#board.breeding-step #hand,#board.breeding-step #track{filter:brightness(.38) saturate(.55);transition:filter .2s}
+#board.breeding-step .half.opp,#board.breeding-step .half.me > :not(.dv),#board.breeding-step #hand,#board.breeding-step #track,#board.breeding-step #world{filter:brightness(.38) saturate(.55);transition:filter .2s}
 #board.breeding-step .half.me .area.target,#board.breeding-step .half.me .area.aimed{filter:none}
 #board.breeding-step .half.me .dv{position:relative;z-index:4;filter:none}
 #board.breeding-step #acts{position:relative;z-index:4}
