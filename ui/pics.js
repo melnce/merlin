@@ -5,8 +5,8 @@ const FULL = {}, ART = {}, done = {};
 export const full = no => FULL[no] || BLANK;
 export const artOf = no => ART[no] || BLANK;
 const url = (type, data) => URL.createObjectURL(new Blob([data], { type }));
-// Text covers the lower part of Tamers, Options and the newer full-art cards.
-const artHeight = no => !no.startsWith('ST') ? 205 : ['Tamer', 'Option'].includes(CARDS[no].kinds[0]) ? 250 : 366;
+// One crop for every card of a kind: text covers the lower part of Tamers and Options.
+const artHeight = no => ['Tamer', 'Option'].includes(CARDS[no].kinds[0]) ? 250 : 366;
 
 const TONE = { red: ['#f0634a', '#8e1626'], blue: ['#3f9df5', '#0f3f94'], yellow: ['#f7c22e', '#a35c00'], green: ['#35b56a', '#075038'], black: ['#7a8396', '#232835'], purple: ['#a06be8', '#3d177a'], white: ['#c3cddd', '#5f6d86'] };
 const HERO = ['000111000', '001111100', '001101100', '001111100', '000111000', '011111110', '110111011', '000101000', '001101100'];
