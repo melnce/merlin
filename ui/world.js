@@ -57,8 +57,9 @@ function paint(t) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 function loop(t) { raf = requestAnimationFrame(loop); if (document.hidden || t - last < 48) return; last = t; paint(20 + t / 1000); }
+let known;                    // whether this graphics card draws the land easily, measured once
 export function world(opp, me) {
-  set = { a: LANDS.indexOf(opp), b: LANDS.indexOf(me) };
+  const was = set; set = { a: LANDS.indexOf(opp), b: LANDS.indexOf(me) };
   if (!cv) {
     cv = document.getElementById('world'); gl = cv.getContext('webgl', { antialias: false, powerPreference: 'low-power' });
     if (!gl) return;                                     // the style sheet has plain colours underneath
@@ -73,6 +74,7 @@ export function world(opp, me) {
   if (!gl) return;
   // The land only moves where the graphics card draws it easily; elsewhere it stays a still picture.
   const px = new Uint8Array(4), time = () => { const t = performance.now(); paint(20); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return performance.now() - t; };
-  cancelAnimationFrame(raf); live = !calm; time(); live = !calm && Math.min(time(), time()) < 7;
+  if (known !== undefined) { if (!live && (was.a !== set.a || was.b !== set.b)) paint(20); return; }
+  cancelAnimationFrame(raf); live = !calm; time(); live = !calm && Math.min(time(), time()) < 7; known = live;
   if (live) raf = requestAnimationFrame(loop); else paint(20);
 }

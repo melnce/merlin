@@ -289,7 +289,8 @@ function act(id) {
 async function run(steps) {
   const now = game;
   busy = true; skip = false; sel = peek = null; $('side').className = ''; $('arrow').innerHTML = ''; draw();
-  for (const s of steps) {
+  for await (const s of steps) {
+    if (now !== game) return;
     learn();
     let prev;
     for (const e of s.events) { log(e); await before(e, prev); prev = e; if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve', 'dna'].includes(e.e)) names[e.uid] = e.card; }

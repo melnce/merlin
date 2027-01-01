@@ -22,16 +22,34 @@ function colour(nos) { const n = {}; nos.forEach(x => { const c = CARDS[x].color
 // Picture packs: one per starter set, and one per tournament deck.
 const packs = (names, lists) => [...new Set(lists.flatMap((l, i) => names?.[i].startsWith('ST') === false ? names[i] : l.map(x => x.split('-')[0])))];
 
+// Starts the same game here and in the bot's worker.
+export const open = ({ spot, decks, seed }) => spot ? createPosition({ players: structuredClone(SPOTS[spot].players), memory: SPOTS[spot].memory, active: 0, turn: SPOTS[spot].turn, log: true }) : createGame({ decks: decks.map(d => DECKS[d]), seed, log: true });
+
+// The bot thinks in a worker so the table keeps moving. Without one it thinks here, for a shorter time.
+let worker, job = 0;
+const waiting = new Map();
+try {
+  if (typeof Worker !== 'undefined' && typeof document !== 'undefined') {
+    worker = new Worker(new URL('bot.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => { waiting.get(data.job)?.(data.move); waiting.delete(data.job); };
+    worker.onerror = () => { worker = null; waiting.forEach(f => f(null)); waiting.clear(); };
+  }
+} catch { worker = null; }
+async function think(g, start, played) {
+  const id = worker && await new Promise(r => { const n = ++job; waiting.set(n, r); worker.postMessage({ job: n, start, played: [...played] }); setTimeout(() => waiting.delete(n) && r(null), 8000); });
+  return id && view(g, 1).moves.some(m => m.id === id) ? id : botMove(g, 'search', { ms: 700 });
+}
+
 export function match({ spot, decks, seed = Math.floor(Math.random() * 1e9) }) {
   const s = spot && SPOTS[spot], lists = s ? s.players.map(cardsOf) : decks.map(d => Object.keys(DECKS[d].cards));
-  let g = s ? createPosition({ players: structuredClone(s.players), memory: s.memory, active: 0, turn: s.turn, log: true }) : createGame({ decks: decks.map(d => DECKS[d]), seed, log: true });
+  const start = { spot, decks, seed }; let g = open(start);
   let seen = s ? view(g, 0).eventNo : 0, past = [], played = [];
   function step() { const v = view(g, 0), events = eventsSince(g, 0, seen); seen = v.eventNo; return { events, view: v }; }
-  function* bot() { while (g && view(g, 0).winner === null && view(g, 0).toAct === 1) { const m = botMove(g, 'search'); played.push(m); act(g, m); yield step(); } }
+  async function* bot() { while (g && view(g, 0).winner === null && view(g, 0).toAct === 1) { const m = await think(g, start, played); played.push(m); act(g, m); yield step(); } }
   return {
     colors: lists.map(colour), faces: (decks || ['ST1', 'ST2']).map(d => COVER[d]), packs: packs(decks, lists), cards: [...new Set(lists.flat())], view: () => view(g, 0),
-    *begin() { yield step(); yield* bot(); },
-    *act(id) {
+    async *begin() { yield step(); yield* bot(); },
+    async *act(id) {
       if (view(g, 0).moves.length > 1) past.push({ g: structuredClone(g), seen, n: played.length });
       played.push(id); act(g, id); yield step(); yield* bot();
     },
