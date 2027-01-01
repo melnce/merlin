@@ -15,7 +15,7 @@ const whole = no => `<img class="full" src="${full(no)}" alt="${esc(CARDS[no].na
 const rules = s => esc(s).replace(/\s*(＜.*?＞)/g, ' <span class="k w">$1</span>').replace(/[＜＞]/g, '').replace(/\[([^\]]+)\]/g, '<span class="k">$1</span>').replace(/\n+/g, '<br>');
 
 let game, v, speed = 1, peekField = false, launch = {}, sel = null, busy = false, skip = false, peek = null, sample, held = false;
-let noBreedBanner = false, pendingMainBanner = false, mainBannerTimer = 0;
+let pendingMainBanner = false, mainBannerTimer = 0;
 
 const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) || d; } catch { return d; } }, set: (k, x) => { try { localStorage.setItem('digi.' + k, x); } catch { /* private mode */ } } };
 
@@ -380,14 +380,13 @@ async function run(steps) {
   if (v.winner !== null) { clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false; }
   else if (pendingMainBanner && v.phase === 'main' && v.active === v.me) { pendingMainBanner = false; flashMainBanner(); }
   else pendingMainBanner = false;
-  const showBreed = breedingStep();
-  if (showBreed && !noBreedBanner) {
+  // Undo never goes through run(), so a breeding banner here is always a fresh step.
+  if (breedingStep()) {
     busy = true; draw();
     await breedBanner();
     if (now !== game) return;
     busy = false;
   }
-  noBreedBanner = false;
   draw();
   if (v.winner !== null) sound(v.winner === v.me ? 'win' : 'lose');
   if (v.winner !== null) stage(`<img class="win" src="${artOf(game.faces[v.winner])}" alt=""><p class="big">${v.winner === v.me ? 'You win' : 'The bot wins'}</p><button class="mv" style="width:auto" id="again">Play again</button><button class="mv quiet" style="width:auto" id="decks2">Change decks</button>`);
@@ -475,9 +474,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && v && !busy
 addEventListener('resize', () => { if ($('board')?.classList.contains('breeding-step')) placeBreedHint(); });
 $('undo').onclick = () => {
   game.undo(); $('arrow').innerHTML = ''; sel = null; v = game.view(); stage('');
-  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false; noBreedBanner = true;
+  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false;
   draw(true);
-  if (breedingStep()) applyBreedingStep();
+  if (breedingStep()) applyBreedingStep();   // dim again, no banner (Undo skips run())
   $('log').insertAdjacentHTML('beforeend', '<li>You take the last move back.</li>');
 };
 $('logBtn').onclick = () => { const s = $('side'), on = s.classList.contains('log'); sel = null; s.className = on ? '' : 'open log'; $('logBox').scrollTop = 1e6; };
@@ -486,7 +485,7 @@ let last;
 async function load(how) {
   last = how; busy = true; skip = true;
   const g = game = match(how);
-  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false; noBreedBanner = false;
+  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false;
   $('ask').hidden = true; $('side').className = ''; $('arrow').innerHTML = '';
   const bar = x => stage(`<p>Loading cards</p><progress max="1" value="${x}"></progress>`); bar(0);
   try { await loadPacks(g.packs, g.cards, x => g === game && bar(x)); } catch (e) { console.warn('pictures', e); }

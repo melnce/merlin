@@ -134,7 +134,7 @@ async function dimInfo(page) {
       bar: document.getElementById('turnBar')?.textContent || '',
       dv: cs('#half0 .dv'),
       isBright: { dv: bright(cs('#half0 .dv')), acts: bright(cs('#acts')) },
-      isDim: { half1: dim(cs('#half1')), hand: dim(cs('#hand')), track: dim(cs('#track')), area: dim(cs('#half0 .area')) },
+      isDim: { half1: dim(cs('#half1')), hand: dim(cs('#hand')), track: dim(cs('#track')), area: dim(cs('#half0 .area')), world: dim(cs('#world')) },
     };
   });
 }
@@ -151,7 +151,7 @@ async function runAt(size) {
   await expectBreeding(page);
   {
     const d = await dimInfo(page);
-    ok('dimming on', d.on && d.isDim.half1 && d.isDim.hand && d.isDim.track && d.isDim.area, JSON.stringify({ on: d.on, ...d.isDim }));
+    ok('dimming on', d.on && d.isDim.half1 && d.isDim.hand && d.isDim.track && d.isDim.area && d.isDim.world, JSON.stringify({ on: d.on, ...d.isDim }));
     ok('digivice lit', d.on && d.isBright.dv, d.dv);
     ok('acts lit / Skip phase', d.actLabel === 'Skip phase' && !d.actQuiet, d.actLabel);
     ok('hint names Digimon', /Move .+ to the battle area, or skip and keep raising it here\./.test(d.hint), d.hint);
@@ -291,8 +291,78 @@ async function runAt(size) {
     await expectBreeding(page);
     const d = await dimInfo(page);
     const bar = await page.locator('#turnBar').textContent().catch(() => '');
-    ok('undo: breeding step dimmed', d.on && d.isDim.hand && d.actLabel === 'Skip phase', JSON.stringify({ on: d.on, act: d.actLabel, dim: d.isDim }));
+    ok('undo: breeding step dimmed', d.on && d.isDim.hand && d.isDim.world && d.actLabel === 'Skip phase', JSON.stringify({ on: d.on, act: d.actLabel, dim: d.isDim }));
     ok('undo: no breeding banner', !/Breeding phase/i.test(bar || ''));
+  }
+
+  // 7. Undo a main-phase move, then the next breeding step still shows its banner.
+  console.log('7. Undo in main, next breeding still banners');
+  {
+    await startSpot(page, 'Breeding check');
+    await dismissBanner(page);
+    await expectBreeding(page);
+    await page.getByRole('button', { name: /^Skip phase$|^Skip$/ }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#acts button')].some(b => b.textContent === 'Pass turn'), null, { timeout: 10000 });
+    await page.evaluate(() => { document.getElementById('turnBar')?.remove(); });
+    await page.keyboard.press('Escape');
+    const started = await page.evaluate(() => {
+      const card = [...document.querySelectorAll('#hand .hc')].find(e => /MetalGreymon/.test(e.getAttribute('aria-label') || ''));
+      if (!card) return 'missing';
+      card.click();
+      const lcd = document.querySelector('#half0 .dv .lcd.target');
+      if (!lcd) return 'no-target';
+      lcd.click();
+      return 'ok';
+    });
+    ok('main move for undo setup', started === 'ok', started);
+    if (started === 'ok') {
+      await page.waitForTimeout(200);
+      const confirm = page.locator('#ask:not([hidden]) .mv').filter({ hasText: /^Confirm$/ }).first();
+      if (await confirm.isVisible().catch(() => false)) await confirm.click({ force: true });
+      await hurry(page);
+    }
+    await page.waitForSelector('#undo:not([disabled])', { timeout: 15000 });
+    await page.locator('#undo').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#acts button')].some(b => b.textContent === 'Pass turn')
+      && !document.getElementById('board')?.classList.contains('breeding-step'), null, { timeout: 10000 });
+    ok('undo landed in main', true);
+    // Observe turnBar text so a hurried banner still counts if it flashes briefly.
+    await page.evaluate(() => {
+      window.__breedBanners = [];
+      const board = document.getElementById('board');
+      if (!board || board.__breedObs) return;
+      const note = () => {
+        const t = document.getElementById('turnBar')?.textContent || '';
+        if (/Breeding phase/i.test(t)) window.__breedBanners.push(t);
+      };
+      const obs = new MutationObserver(note);
+      obs.observe(board, { childList: true, subtree: true, characterData: true });
+      board.__breedObs = obs;
+      note();
+    });
+    await page.getByRole('button', { name: 'Pass turn' }).click({ timeout: 10000 });
+    let last = {};
+    for (let i = 0; i < 900; i++) {
+      last = await page.evaluate(() => ({
+        banners: window.__breedBanners?.length || 0,
+        breed: document.getElementById('board')?.classList.contains('breeding-step'),
+        skip: [...document.querySelectorAll('#acts button')].some(b => /Skip phase/i.test(b.textContent || '')),
+        pass: [...document.querySelectorAll('#acts button')].some(b => /Pass turn/i.test(b.textContent || '')),
+        bar: document.getElementById('turnBar')?.textContent || '',
+        status: document.getElementById('status')?.textContent || '',
+        stage: document.getElementById('stage')?.classList.contains('on'),
+        acts: [...document.querySelectorAll('#acts button')].map(b => b.textContent),
+      }));
+      if (last.banners > 0 || /Breeding phase/i.test(last.bar)) break;
+      if (last.breed || last.skip) break;
+      // Always nudge while waiting: board clicks set skip during busy waits.
+      if (!/Breeding phase/i.test(last.bar)) {
+        await page.locator('#board').click({ position: { x: 20, y: 20 }, force: true }).catch(() => {});
+      }
+      await page.waitForTimeout(40);
+    }
+    const sawBreedBanner = last.banners > 0 || /Breeding phase/i.test(last.bar || '');
+    ok('after undo-in-main, next breeding shows banner', sawBreedBanner, JSON.stringify(last));
   }
 
   await browser.close();
