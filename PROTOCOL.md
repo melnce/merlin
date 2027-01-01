@@ -16,6 +16,8 @@ eventsSince(g, 0, n)  // log events after number n, as seat 0 may see them
 `act` handles one decision, also when the bot is the one to act, so call `botMove` and `act` in turn while `toAct` is the bot's seat.
 `botMove(g, 'search', { sims: 12 })`: more sims, better and slower play. `botMove` never changes `g`.
 
+**Decks.** `DECKS` has ST1 to ST8 and five tournament decks of the BT27 format: BEELSTAR, EXAMON, ALPHAMON, JUPITER, BRAVES.
+
 **Undo.** `g` is plain data: `structuredClone(g)` keeps everything. `clone(g)` is much faster but drops the log (`log: null`). Saved games only load in the same page load; to keep a game longer, store the seed, decks and move ids and play them again.
 
 **Set-up positions.** `createPosition({ players: [{ hand, deck, eggs, sec, trash, raise, area }, {...}], memory: 5, active: 0, turn: 5, log: true })`. Every list holds card numbers, `deck`, `eggs` and `sec` top card first. `area` holds stacks, bottom card first: `['ST1-01', 'ST1-03']` or `{ stack: [...], suspended: true, fresh: true }` (fresh = played this turn). The game starts in the main phase of `active`.
@@ -54,7 +56,7 @@ interface PermView {
   suspended: boolean; level: number | null
   dp: number | null; baseDp: number | null          // dp = after all effects
   securityAttack: number                            // number of checks, normally 1
-  keywords: string[]                                // 'Blocker','Piercing','Jamming','Reboot','Retaliation','Unblockable','CannotAttack','CannotBlock','Rush','Raid','Alliance',...
+  keywords: string[]                                // 'Blocker','Piercing','Jamming','Reboot','Retaliation','Unblockable','CannotAttack','CannotBlock','Rush','Raid','Alliance','Engage','Partition','Fragment','Succession','Unaffected','CannotSwitchTarget',...
   canAttack: boolean
 }
 interface Prompt { text: string; source: CardRef | null; kind: 'mulligan'|'breeding'|'main'|'block'|'perm'|'card'|'choice'|'order'|'would'|'attack'; min: number; max: number; chosen: number[] }
@@ -70,12 +72,13 @@ interface Move {
 ```
 
 `digivolve` and `link` moves carry `perm` and `target` with the same uid. `dna` moves carry two Digimon: `perm` ends up on top, `target` below it; they become one new permanent with a new uid. A card can have several moves at once: a DUAL card has `play` and `option`, and a card with Assembly has two `play` moves (the text of one ends in "with Assembly", at a lower cost). A `link` move can also use the top card of a Digimon in play.
-After using a DUAL card as an Option, a `perm` prompt offers Arts Digivolve (or `done` to trash it). When a player is attacked, a `would` prompt may offer a [Counter] effect, among them Blast Digivolve with a card from the hand (then the move has `card` and a `perm` of -1). In an `attack` prompt (an effect lets you attack) a pick has `target`. In a `would` prompt you may save something that is about to leave.
+After using a DUAL card as an Option, a `perm` prompt offers Arts Digivolve (or `done` to trash it). When a player is attacked, a `would` prompt may offer a [Counter] effect, among them Blast Digivolve and Blast DNA Digivolve with a card from the hand (then the move has `card` and a `perm` of -1). In an `attack` prompt (an effect lets you attack) a pick has `target`. In a `would` prompt you may save something that is about to leave.
 
 Choosing several things is a run of `pick` moves, ending at `max` or with `done`. `prompt.chosen` holds what is picked so far.
-A `pick` with neither card nor perm is a plain choice (yes or no), use its `text`.
+A `pick` with neither card nor perm is a plain choice (yes or no), use its `text`. Some effects ask such a choice before the cards: where revealed cards go, or which of two effects to use.
+When one card has several effects waiting, the moves are called "X's effect 1", "X's effect 2" in the order they are printed; keyword effects carry the keyword's name ("X's Raid").
 
 Events (`{ n, e, p, ...}`; `p` = seat it concerns; `card` is left out when the viewer may not see it):
-`start, turn{turn}, phase{phase}, memory{value (on seat 0's side), delta}, draw{card?}, mulligan, hatch{uid,card}, moveOut{uid}, play{uid,card,cost}, option{card,cost}, digivolve{uid,card,cost}, dna{uid,from:[uid,uid],card,cost}, link{uid,card,cost}, trashLink{uid,card}, placeUnder{uid,card}, overflow{card}, effect{card,uid,part,key?,name}, attack{uid,target}, block{uid}, battle{a,b,dpA,dpB}, check{card}, securityBattle{uid,card,dpA,dpB}, suspend{uid}, unsuspend{uid}, delete{uid,card,cause,to}, leave{uid,card,cause,to}, trash{card}, toHand{card?}, toDeckBottom{card?}, toSecurity{card?,faceUp?}, securityTrash{card}, trashUnder{uid,card}, reveal{cards}, buff{uid,kind,value,until} (kind 'dp', 'sa' = security attack, 'kw' = keyword bits), buffAll{kind,value}, switch{uid,target}, trashTop{uid,card}, toDeckTop{card?}, pass{}, win{reason}`
+`start, turn{turn}, phase{phase}, memory{value (on seat 0's side), delta}, draw{card?}, mulligan, hatch{uid,card}, moveOut{uid}, play{uid,card,cost,breeding?} (breeding = into the breeding area), option{card,cost}, digivolve{uid,card,cost}, dna{uid,from:[uid,uid],card,cost}, link{uid,card,cost}, trashLink{uid,card}, placeUnder{uid,card}, overflow{card}, effect{card,uid,part,key?,name}, attack{uid,target}, block{uid}, battle{a,b,dpA,dpB}, check{card}, securityBattle{uid,card,dpA,dpB}, suspend{uid}, unsuspend{uid}, delete{uid,card,cause,to}, leave{uid,card,cause,to}, trash{card}, toHand{card?}, toDeckBottom{card?}, toSecurity{card?,faceUp?}, securityTrash{card}, trashUnder{uid,card}, reveal{cards}, buff{uid,kind,value,until} (kind 'dp', 'sa' = security attack, 'kw' = keyword bits), buffAll{kind,value}, switch{uid,target}, trashTop{uid,card}, toDeckTop{card?}, pass{}, win{reason}`
 
 New fields may be added. Existing ones keep their meaning within v1.

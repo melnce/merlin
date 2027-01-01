@@ -119,6 +119,14 @@ for (const set of readdirSync(dir)) {
 const blank = (v: unknown, k = ''): unknown => Array.isArray(v) ? v.map(x => blank(x, k)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([n, x]) => [n, blank(x, n)]))
   : typeof v === 'string' && (k === 'effectText' || (k === 'tokens' && /[\[.]/.test(v) && v.length > 28)) ? '(text)' : v
 for (const k in cards) cards[k] = blank(cards[k])
+/** Mistakes found by comparing the data with the printed cards (tools/fixes.json). A fix that no longer applies is an error. */
+const FIXES = JSON.parse(readFileSync(new URL('./fixes.json', import.meta.url), 'utf8')) as Record<string, Record<string, unknown>>
+for (const [no, { replace, ...add }] of Object.entries(FIXES)) {
+  const c = cards[no] as Record<string, unknown>
+  if (!c) throw new Error('fix for an unknown card ' + no)
+  for (const k in add) { if (c[k]) throw new Error(no + ' now has its own ' + k); c[k] = add[k] }
+  if (replace) cards[no] = JSON.parse((replace as string[][]).reduce((t, [from, to]) => { if (!t.includes(from)) throw new Error('nothing to fix in ' + no); return t.replaceAll(from, to) }, JSON.stringify(c)))
+}
 const nos = Object.keys(cards).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
 writeFileSync(out, '{\n' + nos.map(n => JSON.stringify(n) + ':' + JSON.stringify(cards[n])).join(',\n') + '\n}\n')
 console.log(nos.length, 'cards;', Object.keys(failed).length, 'not plain data')

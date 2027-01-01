@@ -1,7 +1,7 @@
 /** What a player may see, and named moves. See PROTOCOL.md. */
 import { KW, KX } from './types.ts'
-import type { CardDef, Game, KwName, LogEvent, Mv, Perm, Seat } from './types.ts'
-import { CARD_LIST, apply, canAttack, def, legal, opp, permOrRaise, stats, topCard, topDef } from './core.ts'
+import type { CardDef, Game, KwName, LogEvent, Mv, Perm, Seat, Trigger } from './types.ts'
+import { CARD_LIST, KEY, apply, canAttack, def, legal, opp, permOrRaise, stats, topCard, topDef } from './core.ts'
 
 export interface CardRef { id: number; no: string }
 export interface PermView {
@@ -27,6 +27,10 @@ const KEYWORD: Partial<Record<KwName, string>> = {
   rush: 'Rush', raid: 'Raid', alliance: 'Alliance', evade: 'Evade', barrier: 'Barrier', fortitude: 'Fortitude', armorPurge: 'Armor Purge', collision: 'Collision', vortex: 'Vortex',
   scapegoat: 'Scapegoat', iceclad: 'Iceclad', noUnsuspend: 'CannotUnsuspend', immune: 'Unaffected', hitUnsuspended: 'AttacksUnsuspended', noAttackPlayer: 'CannotAttackPlayer',
 }
+const KEYWORD2: Partial<Record<keyof typeof KX, string>> = {
+  execute: 'Execute', ascension: 'Ascension', decode: 'Decode', engage: 'Engage', partition: 'Partition', fragment: 'Fragment', succession: 'Succession',
+  immuneDigimon: 'Unaffected', noUnsuspendPhase: 'CannotUnsuspend', noSwitch: 'CannotSwitchTarget',
+}
 const ref = (g: Game, c: number): CardRef => ({ id: c, no: def(g, c).no })
 const name = (g: Game, c: number) => def(g, c).name
 const permName = (g: Game, u: number) => { const p = permOrRaise(g, u); return p ? topDef(g, p).name : 'a Digimon' }
@@ -37,7 +41,7 @@ function permView(g: Game, p: Perm): PermView {
     uid: p.uid, owner: p.owner, kind: p.kind === 'T' ? 'tamer' : p.kind === 'O' ? 'option' : d.kind === 'egg' ? 'egg' : 'digimon',
     top: ref(g, topCard(p)), under: p.stack.slice(0, -1).reverse().map(c => ref(g, c)), links: p.links.map(c => ref(g, c)),
     suspended: p.suspended, level: d.level, dp: d.dp === null ? null : s.dp, baseDp: d.dp, securityAttack: s.sa,
-    keywords: (Object.keys(KEYWORD) as KwName[]).filter(k => s.kw & KW[k]).map(k => KEYWORD[k]!).concat(s.kx & -KX.execute ? ['Execute'] : [], s.kx & -KX.ascension ? ['Ascension'] : [], s.kx & -KX.decode ? ['Decode'] : []),
+    keywords: (Object.keys(KEYWORD) as KwName[]).filter(k => s.kw & KW[k]).map(k => KEYWORD[k]!).concat((Object.keys(KEYWORD2) as (keyof typeof KX)[]).filter(k => s.kx & -KX[k]).map(k => KEYWORD2[k]!)).filter((k, i, l) => l.indexOf(k) === i),
     canAttack: !raise && canAttack(g, p, s),
   }
 }
@@ -50,6 +54,12 @@ function playerView(g: Game, s: Seat, me: Seat): PlayerView {
   }
 }
 
+const KEYNAME = Object.fromEntries(Object.entries(KEY).map(([k, n]) => [n, k])) as Record<number, string>
+/** "Omnimon's Raid" for a keyword, "Omnimon's effect" for anything else. */
+const effectName = (g: Game, t: Trigger) => {
+  const k = t.w === 'key' ? KEYNAME[t.e] : ''
+  return `${name(g, t.c)}'s ${!k || /[a-z](End|Memory|Dna)|assembly/.test(k) ? 'effect' : k === 'armorPurge' ? 'Armor Purge' : k === 'blast' ? 'Blast Digivolve' : k[0].toUpperCase() + k.slice(1)}`
+}
 const idOf = (m: Mv): string => Object.values(m).filter(x => x !== undefined).join(':')
 /** The same move with words, for a button or a drag. */
 function describe(g: Game, m: Mv): Move {
@@ -75,7 +85,7 @@ function describe(g: Game, m: Mv): Move {
     case 'attack': return { id, type: 'pick', text: o < 0 ? 'Attack the player' : `Attack ${permName(g, o)}`, target: o < 0 ? 'player' : o, ...(o < 0 ? null : { perm: o }) }
     case 'choice': return { id, type: 'pick', text: o >= 10 ? q.text.split('\n')[o - 9] : q.opts.includes(0) ? (o ? 'Yes' : 'No') : String(o) }
   }
-  if ((q.kind === 'order' || q.kind === 'would') && (top.k === 'trigs' || top.k === 'leave' || top.k === 'attack')) { const t = top.list[o]; return { id, type: 'pick', text: `${name(g, t.c)}'s effect`, card: t.c, perm: t.u } }
+  if ((q.kind === 'order' || q.kind === 'would') && (top.k === 'trigs' || top.k === 'leave' || top.k === 'attack')) { const t = top.list[o], text = effectName(g, t), same = top.list.filter(x => x.c === t.c && effectName(g, x) === text); return { id, type: 'pick', text: same.length > 1 ? `${text} ${same.indexOf(t) + 1}` : text, card: t.c, perm: t.u } }
   return { id, type: 'pick', text: name(g, o), card: o }
 }
 

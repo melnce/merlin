@@ -8,8 +8,13 @@ export interface CardDef {
   dual?: Kind; optColors?: string[]   // a DUAL card: also an Option, with its own colour requirements
   byMay?: 1                  // its text has a "By ..., you may ..."
   linkDp?: number; overflow?: number
+  aka?: string[]; nameHas?: string[]; notName?: string[]   // [Rule] also has these names, counts as having them in its name, or doesn't
+  partition?: { top?: PartSpec[]; inh?: PartSpec[] }; blastDna?: [string, string]   // the cards these keywords name
+  lacks?: string[]           // printed on the card but left out of the effect data, so the engine refuses it
   txt?: string[]             // which of the phrases that effects look for "in its text" it contains
 }
+
+export interface PartSpec { namesExact?: string[]; colors?: string[]; level?: number }
 
 // Keyword bits, and "can't ..." states that work the same way
 const names = ['blocker', 'piercing', 'jamming', 'reboot', 'retaliation', 'unblockable', 'noAttack', 'noBlock', 'noAttackPlayer',
@@ -19,11 +24,12 @@ export type KwName = typeof names[number]
 export const KW = Object.fromEntries(names.map((n, i) => [n, 1 << i])) as Record<KwName, number>
 
 // A second word, for when the first is full. Written as negative numbers wherever a keyword number is passed around.
-const names2 = ['execute', 'ascension', 'decode', 'noEvoFx', 'foeNoReturn', 'foeNoDeDigivolve'] as const
+const names2 = ['execute', 'ascension', 'decode', 'noEvoFx', 'foeNoReturn', 'foeNoDeDigivolve',
+  'engage', 'noSwitch', 'immuneDigimon', 'foeNoMinus', 'foeNoStackTrash', 'foeNoStackReturn', 'noUnsuspendPhase', 'partition', 'fragment', 'succession'] as const
 export const KX = Object.fromEntries(names2.map((n, i) => [n, -(1 << i)])) as Record<typeof names2[number], number>
 
-/** A lasting change on a permanent or a player. Gone when turn `until` has ended. */
-export interface Mod { t: 'dp' | 'sa' | 'kw'; v: number; until: number }   // until -1 = end of this attack
+/** A lasting change on a permanent or a player. Gone when turn `until` has ended. An unaffected Digimon keeps it, but it does nothing meanwhile. */
+export interface Mod { t: 'dp' | 'sa' | 'kw'; v: number; until: number; by?: Seat; d?: boolean }   // until -1 = end of this attack. by = whose effect it is, d = the effect of a Digimon
 /** A change to all of a player's Digimon that match filter `fl`, also ones that arrive later. */
 export interface WideMod extends Mod { fl: number; c: number; u: number; p: Seat; ev: Ev }
 
@@ -41,17 +47,18 @@ export interface Player {
   raise: Perm | null; area: Perm[]
   wide: WideMod[]
   secMods: Mod[]             // changes to all of this player's Security Digimon
+  noPlay: [number, number]   // last turn in which this player's effects can't play Digimon, and Tamers
 }
 
 export type On = 'play' | 'evo' | 'attack' | 'startTurn' | 'startMain' | 'endTurn' | 'endAttack' | 'deletion' | 'moved' | 'blocked'   // about itself, or the turn
-  | 'anyPlayed' | 'anyEvo' | 'anyAttack' | 'anyDeleted' | 'anySuspended' | 'anyUnsuspended' | 'anyMoved' | 'blockerUsed' | 'battleWon'
+  | 'anyPlayed' | 'anyEvo' | 'anyAttack' | 'anyDeleted' | 'anySuspended' | 'anyUnsuspended' | 'anyMoved' | 'blockerUsed' | 'battleWon' | 'won'   // battleWon = deleted a Digimon in battle, won = won a battle, also in security
   | 'counter' | 'linking' | 'anyLinked' | 'discarded'   // linking, discarded = about this very card
   | 'secRemoved' | 'secAdded' | 'optionUsed' | 'handTrashed' | 'underTrashed' | 'switched' | 'underAdded'
   | 'would'                                   // may stop a Digimon from leaving
 export type Where = 'top' | 'inh' | 'main' | 'sec' | 'after' | 'key' | 'up' | 'trash' | 'link'   // up = face up in security, trash = works from the trash
 
 /** Event data a trigger carries. */
-export interface Ev { uid?: number; owner?: Seat; cause?: string; target?: number; c?: number; by?: number; cards?: number[] }
+export interface Ev { uid?: number; owner?: Seat; cause?: string; target?: number; c?: number; by?: number; cards?: number[]; dna?: boolean }
 export interface Trigger { c: number; u: number; e: number; w: Where; p: Seat; ev: Ev }
 
 /** Everything that is still going on. Plain data, so a game can be copied in the middle of an effect. */
@@ -64,7 +71,7 @@ export type Frame =
   | { k: 'attack'; pc: number; a: number; t: number; done: number; free: boolean; list: Trigger[]; v: Record<string, number[]> }
   | { k: 'check'; pc: number; c: number; a: number; p: Seat }
   /** Permanents about to leave the battle area. saved/tried/no are kept in v. */
-  | { k: 'leave'; pc: number; uids: number[]; to: LeaveTo; cause: 'battle' | 'effect' | 'zero'; by: number; foes: number[]; list: Trigger[]; v: Record<string, number[]> }
+  | { k: 'leave'; pc: number; uids: number[]; to: LeaveTo; cause: 'battle' | 'effect' | 'zero'; by: number; d?: boolean; foes: number[]; list: Trigger[]; v: Record<string, number[]> }
 export type LeaveTo = 'trash' | 'hand' | 'deckTop' | 'deckBottom' | 'security'
 export type EffFrame = Extract<Frame, { k: 'eff' }>
 
@@ -107,6 +114,7 @@ export interface Game {
   neg: boolean               // some Digimon may be at 0 DP
   minus: boolean             // a card in these decks changes others' DP all the time
   inhAura: boolean           // a card in these decks has an inherited effect on other Digimon
+  later: Trigger[]           // waits for the end of this turn
   attacked: boolean          // the turn player attacked with a Digimon this turn
   battle: [number, number] | null
   may: boolean               // every triggered effect can be declined (rule 15-4-2-3 read literally)

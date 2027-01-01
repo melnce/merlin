@@ -2,14 +2,15 @@
  *  Every field is checked. A field this file does not know makes the card unsupported, never silently wrong. */
 import effectData from './data/effects.json' with { type: 'json' }
 import { KW, KX } from './types.ts'
-import type { CardDef, Game, LeaveTo, Mod, On, Perm, Seat } from './types.ts'
+import type { CardDef, Ev, Game, LeaveTo, Mod, On, PartSpec, Perm, Seat, Where } from './types.ts'
 import {
   AGAIN, activate, assemblies, CARD_LIST, canUse, link, linkCost, overflow, permOrRaise, trashLink, FILTERS, STOP, addMod, ask, attackOf, attackTargets, canAttack, def, deDigivolve, digivolve, dnaDigivolve, dnaPairs, fight, dpOf, draw, enter, evoCost, fire, has, hatch,
   leave, leaving, log, memory, mill, nextTurnOf, opp, ownerOf, perm, pickMaterial, playCost, popSec, recover, removeFrom, save, scriptOf, setCompiler, shuffle, startAttack, stats, suspend, toHand, toTrash,
   topCard, topDef, trashSecurity, trashUnderCard, unsuspend, unuse,
+  canPlay, enterRaise, KEY, ofDigimon, switchAttack, usableEffects, useCost,
 } from './core.ts'
 import type { Cont, Ctx, Eff, Script, Step } from './core.ts'
-import { Unsupported, amount, cardFilter, condition, keywordBit, lateCondition, matches, matching, no, only, permFilter, scaling, seats } from './filters.ts'
+import { Unsupported, allTraits, amount, cardFilter, condition, keywordBit, lateCondition, matches, matching, nameHas, nameIs, no, only, permFilter, scaling, seats } from './filters.ts'
 import type { CardPred, Cond, Ir, Num, PermFilter, V } from './filters.ts'
 
 type Side = 'mine' | 'opponent' | 'any'
@@ -19,7 +20,7 @@ const DATA = effectData as unknown as Record<string, Ir>
 
 function until(d: string): (g: Game, p: Seat) => number {
   switch (d) {
-    case 'forTheTurn': return g => g.turn
+    case 'forTheTurn': case 'untilEachTurnEnd': return g => g.turn
     case 'forTheAttack': case 'forThisAttack': case 'untilEndOfAttack': return () => -1
     case 'untilYourTurnEnd': return (g, p) => (g.tp === p ? g.turn : g.turn + 1)
     case 'untilOpponentTurnEnd': case 'endOfOpponentTurn': return (g, p) => (g.tp === p ? g.turn + 1 : g.turn)
@@ -29,16 +30,18 @@ function until(d: string): (g: Game, p: Seat) => number {
 }
 const RESTRICT: Record<string, number> = {
   attack: KW.noAttack, block: KW.noBlock, attackOrBlock: KW.noAttack | KW.noBlock, attackPlayers: KW.noAttackPlayer, cantAttackDigimon: KW.noAttackDigimon,
-  cantBeBlocked: KW.unblockable, unsuspend: KW.noUnsuspend, beReturned: KW.noReturn, unsuspendDuringOwnUnsuspendPhase: KW.noUnsuspend, beDeletedInBattle: KW.noBattleDelete,
-  suspend: KW.noSuspend, digivolve: KW.noDigivolve, cantBeDeDigivolved: KW.noDeDigivolve, cannotActivateWhenDigivolving: KX.noEvoFx,
+  cantBeBlocked: KW.unblockable, unsuspend: KW.noUnsuspend, beReturned: KW.noReturn, unsuspendDuringOwnUnsuspendPhase: KX.noUnsuspendPhase, beDeletedInBattle: KW.noBattleDelete,
+  suspend: KW.noSuspend, digivolve: KW.noDigivolve, cantBeDeDigivolved: KW.noDeDigivolve, cannotActivateWhenDigivolving: KX.noEvoFx, attackTargetChange: KX.noSwitch,
 }
 const CANT: Record<string, string> = {
   attack: "can't attack", block: "can't block", attackOrBlock: "can't attack or block", attackPlayers: "can't attack players", cantAttackDigimon: "can't attack Digimon", cantBeBlocked: "can't be blocked",
   unsuspend: "can't unsuspend", unsuspendDuringOwnUnsuspendPhase: "can't unsuspend", beDeletedInBattle: "can't be deleted in battle", suspend: "can't suspend", digivolve: "can't digivolve",
   cantBeDeDigivolved: "can't be de-digivolved", beReturned: "can't be returned to hand or deck", cannotActivateWhenDigivolving: "can't use [When Digivolving] effects",
+  attackTargetChange: "can't have its attack target changed", dpImmune: "can't have its DP reduced", stackReturn: "can't have its digivolution cards returned",
 }
-const FOE_RESTRICT: Record<string, number> = { beReturned: KX.foeNoReturn, cantBeDeDigivolved: KX.foeNoDeDigivolve }
-const GRANT: Record<string, number> = { unblockable: KW.unblockable }
+const FOE_RESTRICT: Record<string, number> = { beReturned: KX.foeNoReturn, cantBeDeDigivolved: KX.foeNoDeDigivolve, dpImmune: KX.foeNoMinus, stackReturn: KX.foeNoStackReturn }
+const GRANT: Record<string, number> = { unblockable: KW.unblockable, immuneToOpponentEffects: KW.immune, immuneToOpponentDigimonEffects: KX.immuneDigimon }
+const IMMUNE: Record<string, number> = { opponentEffects: KW.immune, opponentDigimonEffects: KX.immuneDigimon }
 const LEAVE_CAUSE: Record<string, (x: Ctx) => boolean> = {
   any: () => true,
   byBattle: x => x.ev.cause === 'battle', otherThanBattle: x => x.ev.cause !== 'battle', byEffect: x => x.ev.cause === 'effect',
@@ -66,11 +69,15 @@ function things(t: Ir, n: number, by: boolean, zones?: string[]): string {
 }
 
 type Label = { pc: number }
-const TARGET = ['filter', 'count', 'isSelf', 'upTo', 'minimum', 'orFilters', 'sameTarget', 'fromSelectionRef', 'bindAs', 'chooser', 'totalDpCap', 'allowUnaffectableChoice', 'forceSelection', 'sourceRef', 'controller', 'allowZero', 'source', 'distinctNames']
+const TARGET = ['filter', 'count', 'isSelf', 'upTo', 'minimum', 'orFilters', 'sameTarget', 'fromSelectionRef', 'bindAs', 'chooser', 'totalDpCap', 'totalDpCapScaling', 'allowUnaffectableChoice', 'forceSelection', 'sourceRef', 'controller', 'allowZero', 'source', 'distinctNames']
 const SELF_FILTER = ['isSelfRef', 'controller', 'controllerDefault', 'zone', 'kind', 'digivolutionCards']
 const isSelf = (t: Ir | undefined) => !t || t.isSelf === true || t.filter?.isSelfRef === true
 /** An opponent's effect does nothing to a Digimon that isn't affected by it. */
-const affects = (g: Game, p: Seat, t: Perm) => t.owner === p || !has(g, t, KW.immune)
+type Src = { c: number; u: number; p: Seat; w?: Where }
+const affects = (g: Game, x: Src, t: Perm) => t.owner === x.p || !(has(g, t, KW.immune) || (has(g, t, KX.immuneDigimon) && byDigimon(g, x)))
+const byDigimon = (g: Game, x: Src) => ofDigimon(g, { w: 'top', ...x })
+/** May this effect trash (or return) cards under that Digimon? */
+const reaches = (g: Game, x: Src, t: Perm, bit: number = KX.foeNoStackTrash) => t.owner === x.p || (affects(g, x, t) && !has(g, t, bit))
 
 /** Takes a card out of wherever it is. */
 function take(g: Game, c: number): boolean {
@@ -87,6 +94,11 @@ function takeFrom(g: Game, c: number): '' | 'under' | 'other' {
 
 /** A short name for an action, for choices between effects. */
 function say(a: Ir): string {
+  const from = a.from?.length === 1 ? { hand: ' from the hand', trash: ' from the trash' }[a.from[0] as string] ?? '' : ''
+  if (a.kind === 'RevealAdd') return `Reveal the top ${a.revealCount} cards`
+  if (a.kind === 'PlayWithoutCost') return `Play a card${from}${a.breeding ? ' to the breeding area' : a.payCost ? '' : ' for free'}`
+  if (a.kind === 'UseOptionWithoutCost') return `Use an Option${from}${a.payCost ? '' : ' for free'}`
+  if (a.kind === 'DnaDigivolve') return 'DNA digivolve'
   const n = a.amount ?? a.keyword?.amount, whose = a.target?.filter?.controller === 'opponent' ? " (opponent's)" : ''
   return (a.keyword?.keyword ?? a.kind).replace(/([a-z])([A-Z])/g, '$1 $2') + (typeof n === 'number' ? ` ${n > 0 && /DP|Security/.test(a.kind + a.keyword?.keyword) ? '+' : ''}${n}` : '') + whose
 }
@@ -97,6 +109,7 @@ let mayAfterCost = false
 class Builder {
   steps: Step[] = []
   binds = new Map<string, string>()
+  paid: string | undefined                       // slot with what the last cost used
   last: string | undefined                       // slot with the permanents the previous action chose
   end: Label = { pc: -1 }
   kept: Label | undefined                        // where to go when a declined effect keeps its once per turn
@@ -107,9 +120,17 @@ class Builder {
   /** For effects activated by hand: whether the first cost can be paid, so that a useless activation is not offered. */
   pre: Cond | undefined
   wantPre = false
+  single = false                                 // its only action, so the effect is useless when that action's condition fails
   constructor(card: number, main?: Ir[]) { this.card = card; this.main = main }
 
   slot() { return 's' + this.n++ }
+  /** An amount, times or plus a count. "For each one trashed" counts what the cost used. */
+  num(base: number, s: Ir | undefined): Num {
+    if (!s?.usePaidCount) return amount(base, s, this.binds)
+    only(s, ['per', 'unit', 'usePaidCount'], 'scaling')
+    const k = this.paid ?? no('nothing was paid'), per = s.per ?? 1
+    return (_g, _x, v) => base * Math.floor((v?.[k]?.length ?? 0) / per)
+  }
   add(s: Step) { this.steps.push(s) }
   jump(l: Label, when: Cond) { this.add((g, f) => { if (when(g, f, f.v)) f.pc = l.pc }) }
   /** Like jump, for a cost that can't be paid. */
@@ -125,7 +146,7 @@ class Builder {
   // ----- choosing -----
 
   /** Resolve a target to permanents in the battle area. Returns the slot that will hold their uids. */
-  perms(t: Ir, verb: string, o: { min0?: boolean; also?: (g: Game, p: Perm, x: Ctx, v: V) => boolean } = {}): string {
+  perms(t: Ir, verb: string, o: { min0?: boolean; times?: Num; also?: (g: Game, p: Perm, x: Ctx, v: V) => boolean } = {}): string {
     only(t, TARGET, 'target')
     if (t.distinctNames || t.source || t.allowZero) no('target option')
     const s = this.slot()
@@ -155,6 +176,7 @@ class Builder {
     }
     const by = t.chooser === 'opponent'
     if (t.totalDpCap !== undefined) {
+      const up: Ir | undefined = t.totalDpCapScaling, { amount: each, ...sc } = up ?? { amount: 0 }, more = up ? this.num(each, sc) : () => 0
       this.add((_, f) => { f.v[s] = [] })
       this.add((g, f) => {
         if (f.v.more) {
@@ -163,7 +185,7 @@ class Builder {
           if (!m.length) return
           f.v[s].push(m[0])
         }
-        const left = t.totalDpCap - f.v[s].reduce((a, u) => a + dpOf(g, perm(g, u)!), 0)
+        const left = t.totalDpCap + more(g, f, f.v) - f.v[s].reduce((a, u) => a + dpOf(g, perm(g, u)!), 0)
         const opts = pool(g, f, f.v).filter(p => !f.v[s].includes(p.uid) && dpOf(g, p) <= left).map(p => p.uid)
         if (!opts.length) return
         ask(g, f, { key: 'more', kind: 'perm', text: `Choose Digimon ${ending(verb)}, with up to ${left} DP in total`, opts, min: 0 })
@@ -173,6 +195,11 @@ class Builder {
     }
     if (t.count === 'all') { this.add((g, f) => { f.v[s] = pool(g, f, f.v).map(p => p.uid) }); return (this.last = s) }
     const n: number = t.count ?? 1
+    if (o.times) {                                 // "for each ..., delete 1"
+      const many = o.times
+      this.add((g, f) => { const m = n * many(g, f, f.v); ask(g, f, { key: s, kind: 'perm', text: `Choose ${things(t, m, by)} ${ending(verb)}`, opts: m ? pool(g, f, f.v).map(p => p.uid) : [], min: m, max: m, p: by ? opp(f.p) : f.p }) })
+      return (this.last = s)
+    }
     const min = o.min0 ? 0 : t.minimum ?? (t.upTo ? 0 : n), text = `Choose ${t.upTo ? 'up to ' : ''}${things(t, n, by)} ${ending(verb)}`.trim().replace(' . It', n > 1 ? '. They' : '. It')
     this.add((g, f) => ask(g, f, { key: s, kind: 'perm', text, opts: pool(g, f, f.v).map(p => p.uid), min, max: n, p: by ? opp(f.p) : f.p }))
     return (this.last = s)
@@ -197,7 +224,7 @@ class Builder {
         } else out.push(...(z === 'hand' ? g.pl[s].hand : g.pl[s].trash))
       }
       const tamers = excludeSameNameAsOwnTamers ? g.pl[x.p].area.filter(p => p.kind === 'T').map(p => topDef(g, p).name) : []
-      return out.filter(c => ok(def(g, c)) && !tamers.includes(def(g, c).name))
+      return out.filter(c => ok(def(g, c)) && !tamers.some(n => nameIs(def(g, c), n.toLowerCase())))
     }
   }
   zonesOf(a: Ir, fallback: string): string[] {
@@ -227,8 +254,8 @@ class Builder {
   /** Adds a cost. Jumps to `l` if it can't be paid or is declined. */
   cost(c: Ir, l: Label, forced = false) {
     const t: Ir = c.target ?? {}
-    only(c, ['kind', 'target', 'memory', 'controller', 'costs', 'to', 'bindResultAs', 'trackCount', 'destination', 'position', 'host', 'count', 'optional', 'trackColors', 'underFilter', 'bindHostAs'], 'cost ' + c.kind)
-    if (c.destination || c.position || c.host) if (c.kind !== 'place') no('cost option')
+    only(c, ['kind', 'target', 'memory', 'controller', 'costs', 'to', 'bindResultAs', 'trackCount', 'destination', 'position', 'host', 'count', 'optional', 'trackColors', 'underFilter', 'bindHostAs', 'targetIsPermanent', 'faceDown', 'detachPermanentTop'], 'cost ' + c.kind)
+    if (c.destination || c.position || c.host) if (!['place', 'placeAsSecurity'].includes(c.kind)) no('cost option')
     const n: number = t.count === 'all' ? no('cost all') : t.count ?? 1
     const exact = (s: string) => this.jump(l, (_g, _x, v) => v![s].length < (t.upTo ? 1 : n))
     const choose = (pool: (g: Game, x: Ctx, v: V) => number, pick: (min0: boolean) => string): string => {
@@ -239,6 +266,7 @@ class Builder {
       return s
     }
     const track = (s: string) => {
+      this.paid = s
       if (c.bindResultAs) this.binds.set(c.bindResultAs, s)
       if (c.trackColors) { const k = this.slot(); this.binds.set(c.trackColors, k); this.add((g, f) => { f.v[k] = [new Set(f.v[s].flatMap(i => def(g, i).colors)).size] }) }
       if (c.trackCount) { const k = this.slot(); this.binds.set(c.trackCount, k); this.add((_, f) => { f.v[k] = [f.v[s].length] }) }
@@ -311,7 +339,7 @@ class Builder {
         if (c.controller && c.controller !== 'mine') no('cost on the opponent')
         this.lacks(l, (g, x) => g.pl[x.p].sec.length < k)
         if (!forced) this.confirm('Trash your top security card?', l)
-        this.add((g, f) => { for (let i = 0; i < k; i++) trashSecurity(g, f.p, f.p) })
+        this.add((g, f) => { trashSecurity(g, f.p, f.p, k) })
         return
       }
       case 'securityToHand': {
@@ -322,7 +350,32 @@ class Builder {
         this.add((g, f) => { for (let i = 0; i < k; i++) { const x = popSec(g, f.p)!; toHand(g, x, true); fire(g, 'secRemoved', { owner: f.p, by: f.p, cards: [x] }) } })
         return
       }
+      case 'placeAsSecurity': {                    // "by placing this Digimon's top stacked card as the bottom security card"
+        if (!c.detachPermanentTop || !isSelf(t) || c.position !== 'bottom') no('cost placeAsSecurity')
+        this.lacks(l, (g, x) => (perm(g, x.u)?.stack.length ?? 0) < 2)
+        if (!forced) this.confirm("Place this Digimon's top card as your bottom security card?", l)
+        this.add((g, f) => {
+          const me = perm(g, f.u)
+          if (!me || me.stack.length < 2) { f.pc = l.pc; return }
+          const k = me.stack.pop()!
+          log(g, 'trashTop', me.owner, { uid: me.uid, card: k, moved: true })
+          overflow(g, k)
+          g.pl[me.owner].sec.unshift(k)
+          log(g, 'toSecurity', me.owner, { card: k })
+          fire(g, 'secAdded', { owner: me.owner, by: f.p })
+          g.neg = true                             // what is on top now may have no DP
+        })
+        return
+      }
       case 'place': {
+        if (c.destination === 'security') {        // a Digimon in play
+          if (!c.targetIsPermanent || c.position !== 'top' || n !== 1) no('place cost')
+          const s = choosePerms('Place on top of security')
+          this.add((g, f) => { f.v.hold = f.v.gone ?? []; f.v.gone = []; leave(g, f.v[s].map(u => perm(g, u)!), { to: 'security', by: f.p }) })
+          this.add((_, f) => { const paid = f.v.gone.length; f.v.gone = f.v.hold; if (!paid) f.pc = l.pc })
+          track(s)
+          return
+        }
         if (c.destination !== 'digivolutionStack' || (c.position ?? 'bottom') !== 'bottom') no('place cost')
         const under = c.underFilter, zones = [t.from ?? t.filter?.zone ?? 'hand'].flat() as string[]
         const host: Ir = c.host === 'self' ? { isSelf: true } : c.host === 'target' ? { filter: under ?? no('place host'), count: 1 } : typeof c.host === 'object' ? c.host : under ? { filter: under, count: 1 } : no('place host')
@@ -356,6 +409,7 @@ class Builder {
         if (g.pl[o].hand.includes(c)) hand[o]++
         const all = g.pl.flatMap(p => p.area), host = all.find(p => p.stack.includes(c)), plugged = all.find(p => p.links.includes(c))
         if (plugged) { trashLink(g, plugged, c); continue }
+        if (host && !reaches(g, f, host)) continue
         if (host) { trashUnderCard(g, host, c); fire(g, 'underTrashed', { uid: host.uid, owner: host.owner, by: f.p, c }, host) }
         else if (take(g, c)) toTrash(g, c)
       }
@@ -364,6 +418,7 @@ class Builder {
     })
   }
   moveCards(s: string, to: string) {
+    this.add((g, f) => { f.v[s] = f.v[s].filter(c => { const h = g.pl.flatMap(p => p.area).find(p => p.stack.includes(c)); return !h || reaches(g, f, h, KX.foeNoStackReturn) }) })
     if (to === 'hand') this.add((g, f) => { for (const c of f.v[s]) { const secret = !g.pl[ownerOf(g, c)].trash.includes(c); const from = takeFrom(g, c); if (from) { toHand(g, c, secret); if (from === 'under') overflow(g, c); f.v.acted = [1] } } })
     else if (to === 'deckBottom' || to === 'deckTop') {
       if (to === 'deckBottom') this.order(s, 'Put on the bottom of the deck, first card on top')
@@ -389,9 +444,10 @@ class Builder {
   actions(list: Ir[]) { for (const a of list) this.action(a) }
 
   action(a: Ir) {
+    if (a.kind === 'Modal') a = playOrUse(a) ?? a
     const skip: Label = { pc: -1 }, decline = a.preserveOncePerTurnOnDecline ? (this.kept ??= { pc: -1 }) : a.abortOnDecline ? this.end : skip
     for (const k of ['scalingSource', 'allowCostWithoutTarget', 'requiresDelayArmed', 'costOptions']) if (a[k] && k !== 'allowCostWithoutTarget') no('action.' + k)
-    if (a.condition) { const c = this.cond(a.condition); this.jump(skip, (g, x, v) => !c(g, x, v)) }
+    if (a.condition) { const c = this.cond(a.condition); this[this.single ? 'lacks' : 'jump'](skip, (g, x, v) => !c(g, x, v)) }
     this.add((_, f) => { f.v.acted = [0] })
     const costs: Ir[] = [a.cost, a.additionalCost, ...(a.additionalCosts ?? [])].filter(Boolean)
     for (const c of costs) this.cost(c, decline)
@@ -414,8 +470,9 @@ class Builder {
       if (mayPick) this.jump(o.decline, (_g, _x, v) => !v![s].length)
       return s
     }
-    const each = (s: string, fn: (g: Game, p: Perm, f: Parameters<Step>[1]) => void) => this.add((g, f) => {
-      for (const u of f.v[s]) { const p = perm(g, u); if (p && affects(g, f.p, p)) { fn(g, p, f); f.v.acted = [1] } }
+    // A lasting change is also given to an unaffected Digimon: it starts to count when the protection ends (Q7967 to Q7969).
+    const each = (s: string, fn: (g: Game, p: Perm, f: Parameters<Step>[1]) => void, lasting = false) => this.add((g, f) => {
+      for (const u of f.v[s]) { const p = perm(g, u); if (p && (lasting || affects(g, f, p))) { fn(g, p, f); f.v.acted = [1] } }
     })
     /** A lasting change: on chosen Digimon, or on all that match now and later. */
     const change = (verb: string, t2: Mod['t'], val: Num, dur: string) => {
@@ -425,12 +482,12 @@ class Builder {
         const { controller, controllerDefault, ...rest } = t.filter ?? {}
         const side: Side = a.playerScopedController ?? controller ?? controllerDefault ?? 'any', p = permFilter(rest, this.binds)
         if (t.orFilters || p.pool || t.count !== 'all') no('wide change')
-        const fl = FILTERS.push((g, q, x) => p.test(g, q, x)) - 1
+        const fl = FILTERS.push({ test: (g, q, x) => p.test(g, q, x), late: p.late }) - 1
         if (rest.boundRef || rest.kind?.some((k: string) => k !== 'Digimon')) no('wide change')
         this.add((g, f) => {
           const v = val(g, f, f.v)
           for (const s of seats(side, f.p)) {
-            g.pl[s].wide.push({ t: t2, v, until: u(g, f.p), fl, c: f.c, u: f.u, p: f.p, ev: {} })
+            g.pl[s].wide.push({ t: t2, v, until: u(g, f.p), fl, c: f.c, u: f.u, p: f.p, ev: {}, d: byDigimon(g, f) })
             log(g, 'buffAll', s, { kind: t2, value: v })
           }
           if (t2 === 'dp' && v < 0) g.neg = true
@@ -439,37 +496,65 @@ class Builder {
         return
       }
       const s = pickPerms(verb)
-      each(s, (g, p, f) => addMod(g, p, t2, val(g, f, f.v), u(g, f.p)))
+      each(s, (g, p, f) => addMod(g, p, t2, val(g, f, f.v), u(g, f.p), f.p, byDigimon(g, f)), true)
     }
     const plain = (text: string) => { if (o.min0) this.confirm(text, o.decline) }
 
     switch (a.kind) {
       case 'ModifyDP':
         ok('target', 'amount', 'duration', 'scaling', 'playerWide')
-        change(`get ${a.amount < 0 ? '' : '+'}${a.amount} DP`, 'dp', amount(a.amount, a.scaling, this.binds), a.duration); return
+        change(`get ${a.amount < 0 ? '' : '+'}${a.amount} DP`, 'dp', this.num(a.amount, a.scaling), a.duration); return
       case 'GainKeyword': {
         ok('target', 'keyword', 'duration', 'scaling', 'playerWide', 'playerScoped', 'playerScopedController')
         only(a.keyword, ['keyword', 'amount'], 'keyword')
         if (a.keyword.keyword === 'Recovery') { if (!isSelf(t) || a.scaling) no('Recovery'); plain('Recovery?'); this.add((g, f) => { recover(g, f.p, a.keyword.amount ?? 1); f.v.acted = [1] }); return }
-        if (a.keyword.keyword === 'SecurityAttack') change(`get Security Attack ${a.keyword.amount > 0 ? '+' : ''}${a.keyword.amount}`, 'sa', amount(a.keyword.amount, a.scaling, this.binds), a.duration)
+        if (a.keyword.keyword === 'SecurityAttack') change(`get Security Attack ${a.keyword.amount > 0 ? '+' : ''}${a.keyword.amount}`, 'sa', this.num(a.keyword.amount, a.scaling), a.duration)
         else { if (a.scaling || a.keyword.amount) no('keyword amount'); const b = keywordBit(a.keyword.keyword); change('gain ' + a.keyword.keyword, 'kw', () => b, a.duration) }
         return
       }
       case 'Restrict': {
-        ok('target', 'restriction', 'duration', 'byOpponentEffectsOnly', 'whileMatchesTargetFilter')
+        ok('target', 'restriction', 'duration', 'byOpponentEffectsOnly', 'whileMatchesTargetFilter', 'blocksCombatSuspend')
+        if (a.blocksCombatSuspend && a.restriction !== 'suspend') no('Restrict.blocksCombatSuspend')   // "can't suspend" always stops attacks and blocks (11-2-5)
         const b = a.byOpponentEffectsOnly ? FOE_RESTRICT[a.restriction] ?? no('restriction only for effects') : RESTRICT[a.restriction] ?? no('restriction ' + a.restriction)
         if (a.whileMatchesTargetFilter && t.count !== 'all') no('restriction while matching')
         change(CANT[a.restriction] ?? "can't do something", 'kw', () => b, a.duration); return
+      }
+      case 'GrantImmunity': { ok('target', 'immuneFrom', 'duration'); const b = IMMUNE[a.immuneFrom] ?? no('immune from ' + a.immuneFrom); change(a.immuneFrom === 'opponentEffects' ? "can't be affected by the opponent's effects" : "can't be affected by the opponent's Digimon", 'kw', () => b, a.duration); return }
+      case 'StackTrashLock': ok('target', 'duration'); change("can't have its cards trashed by the opponent's effects", 'kw', () => KX.foeNoStackTrash, a.duration); return
+      case 'RestrictPlay': {
+        ok('seat', 'filter', 'mode', 'byEffectOnly', 'duration')
+        only(a.filter ?? {}, ['kind'], 'RestrictPlay')
+        const ks: string[] = a.filter?.kind ?? no('RestrictPlay'), u = until(a.duration)
+        if (a.mode !== 'play' || !a.byEffectOnly || ks.some(k => k !== 'Digimon' && k !== 'Tamer')) no('RestrictPlay')
+        this.add((g, f) => { for (const s of seats(a.seat, f.p)) { for (const k of ks) { const i = k === 'Tamer' ? 1 : 0; g.pl[s].noPlay[i] = Math.max(g.pl[s].noPlay[i], u(g, f.p)) } f.v.acted = [1] } })
+        return
+      }
+      case 'RedirectAttack': {
+        ok('target')
+        const s = pickPerms('switch the attack to'.replace(/^s/, 'S'), (g, p) => { const at = attackOf(g), b = at && perm(g, at.a); return !!at && p.kind === 'D' && p.uid !== at.t && !!b && !has(g, b, KX.noSwitch) })
+        this.add((g, f) => { if (f.v[s].length) { switchAttack(g, f.v[s][0]); f.v.acted = [1] } })
+        return
+      }
+      case 'ReactivateEffect': {
+        ok('fromTrigger', 'count', 'target')
+        const on = TIMED[a.fromTrigger]?.[0] ?? no('activate ' + a.fromTrigger)
+        if (!isSelf(t) || (a.count ?? 1) !== 1 || !['evo', 'play', 'attack'].includes(on)) no('activate again')
+        const k = this.slot(), list = (g: Game, x: Ctx) => { const me = perm(g, x.u); return me ? usableEffects(g, me, on, x.p).filter(y => !(y.c === x.c && y.w === (x as Src).w && y.e === (x as { e?: number }).e)) : [] }
+        this.jump(o.decline, (g, x) => !list(g, x).length)
+        this.add((g, f) => { const l = list(g, f); delete f.v[k]; ask(g, f, { key: k, kind: 'choice', text: 'Activate which effect?\n' + l.map(y => def(g, y.c).name).join('\n'), opts: l.map((_, i) => i + 10), min: o.min0 ? 0 : 1 }) })
+        this.jump(o.decline, (_g, _x, v) => !v![k].length)
+        this.add((g, f) => { f.v.acted = [1]; activate(g, list(g, f)[f.v[k][0] - 10]) })
+        return
       }
       case 'GrantStatic': { ok('target', 'grant', 'duration', 'tokens'); const b = GRANT[a.grant] ?? no('grant ' + JSON.stringify(a.grant)); if (a.tokens?.length) no('grant tokens'); change("can't be blocked", 'kw', () => b, a.duration ?? no('grant duration')); return }
       case 'GrantCanAttackUnsuspended': ok('target', 'duration'); change('may attack unsuspended Digimon', 'kw', () => KW.hitUnsuspended, a.duration); return
       case 'ModifySecurityDP': {
         ok('controller', 'amount', 'duration', 'scaling')
-        const u = until(a.duration), n = amount(a.amount, a.scaling, this.binds)
+        const u = until(a.duration), n = this.num(a.amount, a.scaling)
         plain('Change Security Digimon DP?')
         this.add((g, f) => { for (const s of seats(a.controller ?? 'mine', f.p)) g.pl[s].secMods.push({ t: 'dp', v: n(g, f, f.v), until: u(g, f.p) }); f.v.acted = [1] }); return
       }
-      case 'Delete': { ok('target', 'controller', 'additionalSimultaneousTargets'); if (a.controller) t.controller ??= a.controller; const l = [pickPerms('Delete'), ...((a.additionalSimultaneousTargets ?? []) as Ir[]).map(q => this.perms(q, 'Delete'))]; this.add((g, f) => leave(g, [...new Set(l.flatMap(s => f.v[s]))].map(u => perm(g, u)!), { by: f.p })); this.add((_, f) => { f.v.acted = [f.v.gone?.length ? 1 : 0] }); return }
+      case 'Delete': { ok('target', 'controller', 'additionalSimultaneousTargets', 'scaling', 'totalDpCapScaling'); if (a.controller) t.controller ??= a.controller; if (a.totalDpCapScaling) t.totalDpCapScaling = a.totalDpCapScaling; if (a.scaling && (o.min0 || t.upTo)) no('Delete.scaling'); const l = [a.scaling ? this.perms(t, 'Delete', { times: this.num(1, a.scaling) }) : pickPerms('Delete'), ...((a.additionalSimultaneousTargets ?? []) as Ir[]).map(q => this.perms(q, 'Delete'))]; this.add((g, f) => leave(g, [...new Set(l.flatMap(s => f.v[s]))].map(u => perm(g, u)!), { by: f.p })); this.add((_, f) => { f.v.acted = [f.v.gone?.length ? 1 : 0] }); return }
       case 'Return': {
         ok('target', 'to', 'from', 'bindResultAs', 'trackCount', 'order')
         const zones = this.zonesOf(a, 'battleArea')
@@ -488,21 +573,21 @@ class Builder {
         return
       }
       case 'Suspend': { ok('target', 'bindResultAs'); const s = pickPerms('Suspend'); each(s, (g, p) => { if (!has(g, p, KW.noSuspend)) suspend(g, p) }); if (a.bindResultAs) this.binds.set(a.bindResultAs, s); return }
-      case 'Unsuspend': { ok('target'); const s = pickPerms('Unsuspend'); each(s, unsuspend); return }
+      case 'Unsuspend': { ok('target'); const s = pickPerms('Unsuspend'); each(s, (g, p) => { if (!has(g, p, KW.noUnsuspend)) unsuspend(g, p) }); return }
       case 'DeDigivolve': {
         ok('target', 'amount', 'stopAtLevel', 'scaling')
         if (a.stopAtLevel !== undefined && a.stopAtLevel !== 3) no('stopAtLevel')
-        const s = pickPerms(`De-Digivolve ${a.amount}`), k = this.slot(), n = amount(a.amount, a.scaling, this.binds)
+        const s = pickPerms(`De-Digivolve ${a.amount}`), k = this.slot(), n = this.num(a.amount, a.scaling)
         this.add((g, f) => { const m = n(g, f, f.v); f.v[k] = [m]; if (m > 1 && f.v[s].length) ask(g, f, { key: k, kind: 'choice', text: 'De-Digivolve by how many?', opts: Array.from({ length: m }, (_, i) => m - i) }) })
-        each(s, (g, p, f) => { if (!has(g, p, KW.noDeDigivolve) && !(f.p !== p.owner && has(g, p, KX.foeNoDeDigivolve))) deDigivolve(g, p, f.v[k][0]) })
+        each(s, (g, p, f) => { if (!has(g, p, KW.noDeDigivolve) && reaches(g, f, p) && !(f.p !== p.owner && has(g, p, KX.foeNoDeDigivolve))) deDigivolve(g, p, f.v[k][0]) })
         return
       }
       case 'TrashDigivolution': {
         ok('target', 'amount', 'fromTop', 'choose', 'scaling', 'upTo', 'scope')
-        const all = a.amount === 'all' || a.amount >= 99, n = all ? () => 99 : amount(a.amount, a.scaling, this.binds)
+        const all = a.amount === 'all' || a.amount >= 99, n = all ? () => 99 : this.num(a.amount, a.scaling)
         if (a.scope) {                             // "any 4 digivolution cards from your opponent's Digimon"
-          if (a.scope !== 'acrossDigimon' || a.fromTop || t.count !== 1 || isSelf(t)) no('TrashDigivolution scope')
-          const p = permFilter(t.filter ?? {}, this.binds), k = this.slot(), from = (g: Game, x: Ctx, v: V) => matching(g, p, x, v).filter(q => affects(g, x.p, q)).flatMap(q => q.stack.slice(0, -1))
+          if (a.scope !== 'acrossDigimon' || a.fromTop || (t.count !== 1 && t.count !== 'all') || isSelf(t)) no('TrashDigivolution scope')
+          const p = permFilter(t.filter ?? {}, this.binds), k = this.slot(), from = (g: Game, x: Ctx, v: V) => matching(g, p, x, v).filter(q => reaches(g, x, q)).flatMap(q => q.stack.slice(0, -1))
           this.jump(o.decline, (g, x, v) => !from(g, x, v).length)
           if (o.min0 && !a.upTo) this.confirm('Trash digivolution cards?', o.decline)
           this.add((g, f) => { const m = n(g, f, f.v); ask(g, f, { key: k, kind: 'card', text: `Choose ${a.upTo ? 'up to ' : ''}${m} digivolution cards to trash`, opts: from(g, f, f.v), min: a.upTo ? 0 : m, max: m }) })
@@ -522,6 +607,7 @@ class Builder {
           return
         }
         each(s, (g, p, f) => {
+          if (!reaches(g, f, p)) return
           const list = a.fromTop ? p.stack.slice(0, -1).reverse() : p.stack.slice(0, -1)
           const cut = list.slice(0, n(g, f, f.v))
           for (const c of cut) trashUnderCard(g, p, c)
@@ -529,16 +615,37 @@ class Builder {
         })
         return
       }
-      case 'GainMemory': { ok('amount', 'scaling'); plain(`Gain ${a.amount} memory?`); const n = amount(a.amount, a.scaling, this.binds); this.add((g, f) => { const m = n(g, f, f.v); if (m) { memory(g, f.p, m); f.v.acted = [1] } }); return }
+      case 'GainMemory': { ok('amount', 'scaling', 'at')
+        if (a.at) {                                // pending processing (18-1)
+          if (a.at !== 'endOfTurn' || a.scaling || o.min0) no('GainMemory.at')
+          this.add((g, f) => { g.later.push({ c: f.c, u: -1, e: KEY.endMemory, w: 'key', p: f.p, ev: { by: a.amount } }); f.v.acted = [1] })
+          return
+        }
+        plain(`Gain ${a.amount} memory?`); const n = this.num(a.amount, a.scaling); this.add((g, f) => { const m = n(g, f, f.v); if (m) { memory(g, f.p, m); f.v.acted = [1] } }); return }
       case 'SetMemory': { ok('value', 'controller'); if (a.controller === 'opponent') no('SetMemory opponent'); plain(`Set memory to ${a.value}?`); this.add((g, f) => { const now = f.p === g.tp ? g.mem : -g.mem; memory(g, f.p, a.value - now); f.v.acted = [1] }); return }
-      case 'Draw': { ok('controller', 'amount', 'scaling'); plain(`Draw ${a.amount}?`); const n = amount(a.amount, a.scaling, this.binds); this.add((g, f) => { for (const s of seats(a.controller ?? 'mine', f.p)) if (draw(g, s, n(g, f, f.v))) f.v.acted = [1] }); return }
-      case 'TrashTopDeck': { ok('controller', 'amount', 'scaling'); plain(`Trash the top ${a.amount} cards of the deck?`); const n = amount(a.amount, a.scaling, this.binds); this.add((g, f) => { for (const s of seats(a.controller ?? 'mine', f.p)) { if (g.pl[s].deck.length) f.v.acted = [1]; mill(g, s, n(g, f, f.v)) } }); return }
+      case 'Draw': { ok('controller', 'amount', 'scaling'); plain(`Draw ${a.amount}?`); const n = this.num(a.amount, a.scaling); this.add((g, f) => { for (const s of seats(a.controller ?? 'mine', f.p)) if (draw(g, s, n(g, f, f.v))) f.v.acted = [1] }); return }
+      case 'TrashTopDeck': { ok('controller', 'amount', 'scaling'); plain(`Trash the top ${a.amount} cards of the deck?`); const n = this.num(a.amount, a.scaling); this.add((g, f) => { for (const s of seats(a.controller ?? 'mine', f.p)) { if (g.pl[s].deck.length) f.v.acted = [1]; mill(g, s, n(g, f, f.v)) } }); return }
       case 'Recover': { ok('amount', 'controller'); plain('Recovery?'); this.add((g, f) => { recover(g, f.p, a.amount ?? 1); f.v.acted = [1] }); return }
       case 'SecurityManipulation': this.security(a, ok, plain); return
       case 'Trash': {
         ok('target', 'chooser', 'trackCount', 'bindResultAs')
         const zones = this.zonesOf(a, 'battleArea')
-        if (zones[0] === 'battleArea') no('trash from the battle area')
+        if (zones[0] === 'security') {
+          only(t, ['filter', 'count'], 'trash security')
+          only(t.filter, ['zone', 'controller', 'position'], 'trash security')
+          if (t.filter.position !== 'top' || a.trackCount || a.bindResultAs || a.chooser) no('trash security')
+          this.security({ kind: a.kind, op: 'trashTop', controller: t.filter.controller, amount: t.count }, () => {}, plain)
+          return
+        }
+        if (zones[0] === 'battleArea') {           // an Option card that stayed there
+          const { placedInBattleAreaByEffect: _, ...f1 } = t.filter ?? {}
+          if (f1.kind?.join() !== 'Option' || a.trackCount || a.bindResultAs || a.chooser) no('trash from the battle area')
+          t.filter = f1
+          const s = pickPerms('Trash')
+          this.add((g, f) => { f.v.hold = f.v.gone ?? []; f.v.gone = []; leave(g, f.v[s].map(u => perm(g, u)!), { by: f.p }) })
+          this.add((_, f) => { f.v.acted = [f.v.gone.length ? 1 : 0]; f.v.gone = f.v.hold })
+          return
+        }
         const s = this.cards(t, zones, 'Trash', { min0: o.min0, chooser: a.chooser })
         if (o.min0) this.jump(o.decline, (_g, _x, v) => !v![s].length)
         this.trashCards(s)
@@ -569,10 +676,12 @@ class Builder {
         return
       }
       case 'UseOptionWithoutCost': {
-        ok('target', 'filter', 'from', 'payCost', 'reduceCostBy')
-        const zones = [a.from ?? 'hand'].flat() as string[], own = a.target?.source === 'thisDigimon', { ...filter } = a.filter ?? a.target?.filter ?? no('which option')
-        const price = (g: Game, c: number) => (a.payCost ? Math.max(0, playCost(g, c) - (a.reduceCostBy ?? 0)) : 0)
-        const s = this.cards({ filter, count: 1, ...(own ? { source: 'thisDigimon' } : {}) }, zones, 'Use', { min0: o.min0, also: (g, c, x) => usable(g, c) && canUse(g, x.p, c) && (x.p === g.tp ? g.mem : -g.mem) - price(g, c) >= -10 })
+        ok('target', 'filter', 'from', 'payCost', 'reduceCostBy', 'reduceCostByOpponentMemory')
+        const zones = [a.from ?? 'hand'].flat() as string[], own = a.target?.source === 'thisDigimon', { playCostLte, playCostLteScaling, ...filter } = a.filter ?? a.target?.filter ?? no('which option')
+        if (a.target) only(a.target, ['filter', 'count', 'source'], 'which option')
+        const most = playCostLteScaling ? this.num(1, playCostLteScaling) : undefined, cheap = (g: Game, c: number, x: Ctx) => playCostLte === undefined || useCost(g, c) <= playCostLte + (most ? most(g, x) : 0)
+        const price = (g: Game, c: number) => (a.payCost ? Math.max(0, useCost(g, c) - (a.reduceCostBy ?? 0) - (a.reduceCostByOpponentMemory ? Math.max(0, ownerOf(g, c) === g.tp ? -g.mem : g.mem) : 0)) : 0)
+        const s = this.cards({ filter, count: 1, ...(own ? { source: 'thisDigimon' } : {}) }, zones, 'Use', { min0: o.min0, also: (g, c, x) => usable(g, c) && cheap(g, c, x) && canUse(g, x.p, c) && (x.p === g.tp ? g.mem : -g.mem) - price(g, c) >= -10 })
         this.jump(o.decline, (_g, _x, v) => !v![s].length)
         this.add((g, f) => {
           const c = f.v[s][0], n = price(g, c)
@@ -616,20 +725,36 @@ class Builder {
       case 'trashSecurityTop': ok('controller', 'count'); this.security({ kind: a.kind, op: 'trashTop', controller: a.controller, amount: a.count }, (...k) => only(a, ['kind', 'controller', 'count', ...k], a.kind), plain); return
       case 'Hatch': ok(); plain('Hatch a Digi-Egg?'); this.add((g, f) => { if (hatch(g, f.p)) f.v.acted = [1] }); return
       case 'Battle': {
-        ok('attacker', 'target')
-        if (!isSelf(a.attacker)) no('battle between others')
-        this.jump(o.decline, (g, x) => !perm(g, x.u))
-        const s = pickPerms('Battle')
-        this.add((g, f) => { const me = perm(g, f.u), d = perm(g, f.v[s][0] ?? -1); if (me && d) { fight(g, me, d); f.v.acted = [1] } })
+        ok('attacker', 'target', 'defender')
+        const foe: Ir = a.defender ?? t
+        if (isSelf(a.attacker)) {
+          this.jump(o.decline, (g, x) => !perm(g, x.u))
+          const s = this.perms(foe, 'Battle', { min0: o.min0 })
+          this.add((g, f) => { const me = perm(g, f.u), d = perm(g, f.v[s][0] ?? -1); if (me && d && me !== d) { fight(g, me, d); f.v.acted = [1] } })
+          return
+        }
+        const q = permFilter(foe.filter ?? {}, this.binds)
+        this.jump(o.decline, (g, x, v) => !matching(g, q, x, v).length)
+        const s1 = this.perms(a.attacker, 'Battle', { min0: o.min0 })
+        this.jump(o.decline, (_g, _x, v) => !v![s1].length)
+        const s2 = this.perms(foe, 'Battle')
+        this.add((g, f) => { const me = perm(g, f.v[s1][0]), d = perm(g, f.v[s2][0] ?? -1); if (me && d && me !== d) { fight(g, me, d); f.v.acted = [1] } })
         return
       }
       case 'DnaDigivolve': {
         ok('materials', 'into', 'payCost')
-        const m = permFilter(a.materials?.filter ?? {}, this.binds), { zone, controller: _c, controllerDefault: _d, ...rest } = a.into, p = cardFilter(rest)
-        if (a.materials?.count !== 2 || m.pool || (zone && zone !== 'hand')) no('DNA digivolve')
-        const pairs = (g: Game, x: Ctx, v: V, c: number) => dnaPairs(g, x.p, c).filter(([q, r, n]) => matches(g, m, q, x, v) && matches(g, m, r, x, v) && (!a.payCost || (x.p === g.tp ? g.mem : -g.mem) - n >= -10))
+        const { zone, controller: _c, controllerDefault: _d, hasDnaDigivolutionRequirement: _h, isSelfRef: me1, ...rest } = a.into, p = cardFilter(rest)
+        if (zone && zone !== 'hand') no('DNA digivolve')
+        const two = Array.isArray(a.materials), ms: Ir[] = two ? a.materials : [a.materials ?? {}]
+        for (const m of ms) only(m, ['filter', 'count', 'zone', 'isSelf'], 'DNA digivolve')
+        if (two ? ms.length !== 2 || ms.some(m => (m.count ?? 1) !== 1 || (m.zone ?? 'battleArea') !== 'battleArea') : ms[0].count !== 2) no('DNA digivolve')
+        const { includesSelf, ...f1 } = ms[0].filter ?? {}, m1 = permFilter(f1, this.binds), m2 = two ? permFilter(ms[1].filter ?? {}, this.binds) : m1
+        if (m1.pool || m2.pool || (ms[0].isSelf && !includesSelf)) no('DNA digivolve')
+        const fit = (g: Game, q: Perm, r: Perm, x: Ctx, v: V) => matches(g, m1, q, x, v) && matches(g, m2, r, x, v)
+        const from = (g: Game, x: Ctx) => (me1 ? [x.c].filter(c => g.limbo.includes(c)) : g.pl[x.p].hand)
+        const pairs = (g: Game, x: Ctx, v: V, c: number) => dnaPairs(g, x.p, c).filter(([q, r, n]) => (!includesSelf || q.uid === x.u || r.uid === x.u) && (fit(g, q, r, x, v) || fit(g, r, q, x, v)) && (!a.payCost || (x.p === g.tp ? g.mem : -g.mem) - n >= -10))
         const s = this.slot(), k1 = this.slot(), k2 = this.slot()
-        this.add((g, f) => ask(g, f, { key: s, kind: 'card', text: 'Choose a card to DNA digivolve into', opts: g.pl[f.p].hand.filter(c => p(def(g, c)) && pairs(g, f, f.v, c).length > 0), min: o.min0 ? 0 : 1 }))
+        this.add((g, f) => ask(g, f, { key: s, kind: 'card', text: 'Choose a card to DNA digivolve into', opts: from(g, f).filter(c => p(def(g, c)) && pairs(g, f, f.v, c).length > 0), min: o.min0 ? 0 : 1 }))
         this.jump(o.decline, (_g, _x, v) => !v![s].length)
         this.add((g, f) => ask(g, f, { key: k1, kind: 'perm', text: 'DNA digivolve: choose the Digimon that goes on top', opts: [...new Set(pairs(g, f, f.v, f.v[s][0]).map(q => q[0].uid))] }))
         this.add((g, f) => ask(g, f, { key: k2, kind: 'perm', text: 'DNA digivolve: choose the other Digimon', opts: pairs(g, f, f.v, f.v[s][0]).filter(q => q[0].uid === f.v[k1][0]).map(q => q[1].uid) }))
@@ -679,14 +804,14 @@ class Builder {
       }
       case 'Digivolve': this.evolve(a, t, ok, o); return
       case 'Attack': {
-        ok('target', 'withoutSuspending', 'attackTargetScope', 'mandatory')
+        ok('target', 'withoutSuspending', 'attackTargetScope', 'mandatory', 'drainTimingWindowDuringAttack')   // the last one is how attacks always work here
         if (a.attackTargetScope && typeof a.attackTargetScope !== 'string') no('attack scope')
         const scope = a.attackTargetScope, free = !!a.withoutSuspending
         if (scope && !['any', 'player', 'digimon'].includes(scope)) no('attack scope ' + scope)
         const targets = (g: Game, p: Perm) => attackTargets(g, p).filter(u => (scope === 'player' ? u < 0 : scope === 'digimon' ? u >= 0 : true))
-        const can = (g: Game, p: Perm) => !attackOf(g) && p.kind === 'D' && !has(g, p, KW.noAttack) && (free || !p.suspended) && (p.entered !== g.turn || has(g, p, KW.rush)) && targets(g, p).length > 0
+        const can = (g: Game, p: Perm) => !attackOf(g) && p.kind === 'D' && !has(g, p, KW.noAttack) && (free || (!p.suspended && !has(g, p, KW.noSuspend))) && (p.entered !== g.turn || has(g, p, KW.rush)) && targets(g, p).length > 0
         const s = pickPerms('Attack', can), k = this.slot()
-        this.add((g, f) => { const p = perm(g, f.v[s][0] ?? -1); f.v[k] = []; if (p) ask(g, f, { key: k, kind: 'attack', text: 'Attack what?', opts: targets(g, p) }) })
+        this.add((g, f) => { const p = perm(g, f.v[s][0] ?? -1); f.v[k] = []; if (p) ask(g, f, { key: k, kind: 'attack', text: 'Attack what?', opts: targets(g, p), p: t.chooser === 'opponent' ? p.owner : f.p }) })
         this.add((g, f) => { if (f.v[k].length) { startAttack(g, f.v[s][0], f.v[k][0], free); f.v.acted = [1] } })
         return
       }
@@ -701,21 +826,33 @@ class Builder {
   }
 
   security(a: Ir, ok: (...k: string[]) => void, plain: (t: string) => void) {
-    ok('op', 'controller', 'amount', 'source', 'from', 'toTop', 'faceUp', 'faceDown', 'scaling', 'position')
+    ok('op', 'controller', 'amount', 'source', 'from', 'toTop', 'faceUp', 'faceDown', 'scaling', 'position', 'leaveCount', 'trackCount')
+    if ((a.leaveCount !== undefined || a.trackCount) && a.op !== 'trashTop') no('SecurityManipulation.leaveCount')
     if (a.faceUp && (a.op !== 'placeAsSecurity' || a.source)) no('face-up security')
     if (a.position && a.op !== 'toHand') no('security position')
-    const side: Side = a.controller ?? 'mine', n = amount(a.amount ?? 1, a.scaling, this.binds)
+    const side: Side = a.controller ?? 'mine', n = this.num(a.amount ?? 1, a.scaling)
     const deck = (a.source === undefined || a.source === 'deck') && (a.from === undefined || a.from[0] === 'deck')
     switch (a.op) {
-      case 'trashTop': case 'trash': if (a.source || a.from || (a.op === 'trash' && a.toTop !== true)) no('trashTop source'); plain('Trash the top security card?'); this.add((g, f) => { for (const s of seats(side, f.p)) for (let i = n(g, f, f.v); i > 0 && g.pl[s].sec.length; i--) { trashSecurity(g, s, f.p); f.v.acted = [1] } }); return
+      case 'trashTop': case 'trash': if (a.source || a.from || (a.op === 'trash' && a.toTop !== true)) no('trashTop source'); {
+        plain('Trash the top security card?')
+        const k = this.slot(), left: number | undefined = a.leaveCount
+        if (a.trackCount) this.binds.set(a.trackCount, k)
+        this.add((g, f) => { let m = 0; for (const s of seats(side, f.p)) m += trashSecurity(g, s, f.p, left === undefined ? n(g, f, f.v) : Math.max(0, g.pl[s].sec.length - left)); f.v[k] = [m]; if (m) f.v.acted = [1] })
+        return
+      }
       case 'addTop': case 'placeFromDeck': {
         if (a.op === 'placeFromDeck' && a.toTop === false) no('security from the deck to the bottom')
+        if (a.op === 'addTop' && typeof a.source === 'object' && !a.from && !a.scaling) {   // a card from somewhere else
+          const { zone, ...rest } = a.source.filter ?? {}
+          this.security({ kind: a.kind, op: 'placeAsSecurity', source: { ...a.source, filter: rest }, from: [zone ?? no('security addTop source')], controller: a.controller }, ok, plain)
+          return
+        }
         if (!deck) no('security addTop source')
         plain('Recovery?')
         this.add((g, f) => { for (const s of seats(side, f.p)) { recover(g, s, n(g, f, f.v)); f.v.acted = [1] } }); return
       }
       case 'toHand': {
-        if (a.source || a.from || ![undefined, 'top', 'bottom'].includes(a.position)) no('security toHand source')
+        if (![undefined, 'securityTop'].includes(a.source) || a.from || ![undefined, 'top', 'bottom'].includes(a.position)) no('security toHand source')
         const low = a.toTop === false || a.position === 'bottom'
         plain(`Add the ${low ? 'bottom' : 'top'} security card to the hand?`)
         this.add((g, f) => { for (const s of seats(side, f.p)) for (let i = n(g, f, f.v); i > 0 && g.pl[s].sec.length; i--) { const shown = g.up.includes(g.pl[s].sec[low ? 0 : g.pl[s].sec.length - 1]), c = popSec(g, s, low)!; toHand(g, c, !shown); fire(g, 'secRemoved', { owner: s, by: f.p, cards: [c] }); f.v.acted = [1] } }); return
@@ -758,6 +895,21 @@ class Builder {
       if (d.orDispositions) {                      // "add 1 ... to the hand, or you may place 1 ... under this Digimon"
         const o = d.orDispositions[0] as Ir, s = this.slot(), k = this.slot(), h = this.slot()
         only(o, ['to', 'filter', 'underFilter'], 'reveal or')
+        if (d.orDispositions.length === 1 && o.to === 'useOption' && d.to === 'play' && !d.payCost && d.count === 1 && !d.orFilters) {   // "play or use 1"
+          const { playCostLte, ...f1 } = d.filter, p = cardFilter(f1), q = cardFilter(o.filter), e = this.slot()
+          const can = (g: Game, c: number, x: Ctx) => p(def(g, c)) && PLAYED.includes(def(g, c).kind) && canPlay(g, x.p, c) && (playCostLte === undefined || playCost(g, c) <= playCostLte)
+          const use = (g: Game, c: number, x: Ctx) => p(def(g, c)) && q(def(g, c)) && usable(g, c) && canUse(g, x.p, c) && (playCostLte === undefined || useCost(g, c) <= playCostLte)
+          this.add((g, f) => ask(g, f, { key: s, kind: 'card', text: 'Choose 1 card to play or use', opts: f.v[r].filter(c => can(g, c, f) || use(g, c, f)), min: d.optional ? 0 : 1 }))
+          this.how(s, e, can, use)
+          this.add((g, f) => {
+            const c = f.v[s][0]
+            if (c === undefined) return
+            removeFrom(f.v[r], c); removeFrom(g.limbo, c)
+            if (f.v[e][0] === 11) useOption(g, f.p, c, 0); else enter(g, c, 0, f.p)
+            f.v.acted = [1]
+          })
+          continue
+        }
         if (d.orDispositions.length !== 1 || o.to !== 'placeUnder' || !isSelf({ filter: o.underFilter }) || (d.to ?? 'hand') !== 'hand' || d.count !== 1 || d.orFilters || d.optional || d.upTo) no('reveal or')
         const p = cardFilter(d.filter), q = cardFilter(o.filter)
         this.add((g, f) => { const main = f.v[r].filter(c => p(def(g, c))), host = !!perm(g, f.u); ask(g, f, { key: s, kind: 'card', text: 'Choose a card to add to your hand or place under this Digimon', opts: f.v[r].filter(c => main.includes(c) || (host && q(def(g, c)))), min: main.length ? 1 : 0 }) })
@@ -782,7 +934,7 @@ class Builder {
       if (!['hand', 'trash', 'play', 'security'].includes(to) || d.payCost) no('reveal to ' + to)
       const n: number = d.count === 'all' ? 99 : d.count
       this.add((g, f) => ask(g, f, { key: s, kind: 'card', text: `Choose ${d.upTo || n > 9 ? 'cards' : n > 1 ? n + ' cards' : '1 card'} ${to === 'hand' ? 'to add to your hand' : to === 'play' ? 'to play' : to === 'trash' ? 'to trash' : 'to place in your security'}`,
-        opts: f.v[r].filter(c => p(def(g, c)) || alts.some(q => q(def(g, c)))), min: d.optional || d.upTo ? 0 : n, max: n }))
+        opts: f.v[r].filter(c => (p(def(g, c)) || alts.some(q => q(def(g, c)))) && (to !== 'play' || canPlay(g, f.p, c))), min: d.optional || d.upTo ? 0 : n, max: n }))
       this.add((g, f) => {
         for (const c of f.v[s]) {
           removeFrom(f.v[r], c); removeFrom(g.limbo, c)
@@ -795,7 +947,17 @@ class Builder {
     }
     if (a.trackCount) this.binds.set(a.trackCount, got)
     if (a.rest === 'trash') this.add((g, f) => { for (const c of f.v[r]) { removeFrom(g.limbo, c); toTrash(g, c) } })
-    else if (a.rest === 'deckBottom' || a.rest === 'deckBottomAnyOrder' || a.rest === 'deckTop') {
+    else if (a.rest === 'deckTopOrBottom') {
+      const k = this.slot()
+      this.add((g, f) => { f.v[k] = [11]; if (f.v[r].length) { delete f.v[k]; ask(g, f, { key: k, kind: 'choice', text: 'Where do the other cards go?\nOn top of the deck\nOn the bottom of the deck', opts: [10, 11] }) } })
+      this.order(r, 'Put back in this order, first card on top')
+      this.add((g, f) => {
+        const l = f.v[r], pl = g.pl[f.p], top = f.v[k][0] === 10
+        for (const c of l) removeFrom(g.limbo, c)
+        if (top) pl.deck.push(...l.slice().reverse()); else for (const c of l) pl.deck.unshift(c)
+        if (l.length) log(g, top ? 'toDeckTop' : 'toDeckBottom', f.p, { count: l.length })
+      })
+    } else if (a.rest === 'deckBottom' || a.rest === 'deckBottomAnyOrder' || a.rest === 'deckTop') {
       const top = a.rest === 'deckTop'
       this.order(r, top ? 'Put back on top, first card ends on top' : 'Put on the bottom of the deck, first card on top')
       this.add((g, f) => {
@@ -808,20 +970,31 @@ class Builder {
   }
 
   play(a: Ir, t: Ir, ok: (...k: string[]) => void, o: { min0: boolean; decline: Label }) {
-    ok('target', 'from', 'payCost', 'suppressOnPlayEffects', 'suspended', 'reduceCostBy', 'fromOwnDigivolutionStack', 'bindResultAs', 'playedByDecode')
+    ok('target', 'from', 'payCost', 'suppressOnPlayEffects', 'suspended', 'reduceCostBy', 'fromOwnDigivolutionStack', 'bindResultAs', 'playedByDecode', 'breeding', 'requiresEmpty', 'chooseDualMode')
+    if (a.requiresEmpty && (!a.breeding || a.requiresEmpty !== 'breedingArea')) no('play: requiresEmpty')
+    if (a.breeding && (a.payCost || a.suspended || a.bindResultAs || a.chooseDualMode)) no('PlayWithoutCost.breeding')
     const price = (g: Game, c: number) => (a.payCost ? Math.max(0, playCost(g, c) - (a.reduceCostBy ?? 0)) : 0)
-    const playable = (g: Game, c: number, x: Ctx) => ['digimon', 'tamer'].includes(def(g, c).kind) && (!a.payCost || (x.p === g.tp ? g.mem : -g.mem) - price(g, c) >= -10)
+    if (a.chooseDualMode) { this.playOrUse(a, t, o, price); return }
+    const playable = (g: Game, c: number, x: Ctx) => PLAYED.includes(def(g, c).kind) && canPlay(g, x.p, c) && (!a.breeding || (def(g, c).kind === 'digimon' && !g.pl[ownerOf(g, c)].raise)) && (!a.payCost || (x.p === g.tp ? g.mem : -g.mem) - price(g, c) >= -10)
     let s: string
     if (isSelf(t) && !t.filter?.zone && !a.fromOwnDigivolutionStack) {
       if (o.min0) this.confirm('Play this card?', o.decline)
       s = this.slot()
-      this.add((g, f) => { f.v[s] = [f.c] })
+      this.add((g, f) => { f.v[s] = canPlay(g, f.p, f.c) ? [f.c] : [] })
     } else {
       const zones = a.fromOwnDigivolutionStack ? ['digivolutionCards'] : this.zonesOf(a, 'hand')
       const tt = a.fromOwnDigivolutionStack ? { ...t, filter: { ...t.filter, zone: undefined, isSelfRef: true } } : t
       s = this.cards(tt, zones, 'Play', { min0: o.min0, also: playable })
       if (o.min0) this.jump(o.decline, (_g, _x, v) => !v![s].length)
     }
+    if (a.breeding) {
+      this.add((g, f) => { const c = f.v[s][0]; if (c !== undefined && !g.pl[ownerOf(g, c)].raise && take(g, c)) { enterRaise(g, c, 0); f.v.acted = [1] } })
+      return
+    }
+    this.playIt(a, s, price)
+  }
+  /** Plays the cards in slot s. */
+  playIt(a: Ir, s: string, price: (g: Game, c: number) => number) {
     const k = this.slot()
     if (a.bindResultAs) this.binds.set(a.bindResultAs, k)
     // Assembly also works when an effect plays the card.
@@ -849,8 +1022,36 @@ class Builder {
     this.last = k
   }
 
+  /** Which way to use the card in slot s: 10 = play it, 11 = use it as an Option. */
+  how(s: string, e: string, can: (g: Game, c: number, x: Ctx) => boolean, use: (g: Game, c: number, x: Ctx) => boolean) {
+    this.add((g, f) => {
+      const c = f.v[s][0]
+      delete f.v[e]
+      if (c !== undefined && can(g, c, f) && use(g, c, f)) ask(g, f, { key: e, kind: 'choice', text: `What to do with ${def(g, c).name}?\nPlay it as a Digimon\nUse it as an Option`, opts: [10, 11] })
+      else f.v[e] = [c !== undefined && use(g, c, f) ? 11 : 10]
+    })
+  }
+  /** "You may play or use 1 ... card". */
+  playOrUse(a: Ir, t: Ir, o: { min0: boolean; decline: Label }, price: (g: Game, c: number) => number) {
+    only(a, ['kind', 'target', 'from', 'payCost', 'reduceCostBy', 'chooseDualMode'], 'play or use')
+    const { playCostLte, ...f1 } = t.filter ?? {}, ks = ((f1.kind ?? ['Digimon', 'Tamer', 'Option']) as string[]).map(k => k.toLowerCase())
+    const less = (n: number) => playCostLte === undefined || n <= playCostLte, pays = (g: Game, x: Ctx, n: number) => (x.p === g.tp ? g.mem : -g.mem) - n >= -10
+    const fee = (g: Game, c: number) => (a.payCost ? Math.max(0, useCost(g, c) - (a.reduceCostBy ?? 0)) : 0)
+    const can = (g: Game, c: number, x: Ctx) => { const k = def(g, c).kind; return PLAYED.includes(k) && ks.includes(k) && canPlay(g, x.p, c) && less(playCost(g, c)) && pays(g, x, price(g, c)) }
+    const use = (g: Game, c: number, x: Ctx) => ks.includes('option') && usable(g, c) && canUse(g, x.p, c) && less(useCost(g, c)) && pays(g, x, fee(g, c))
+    const s = this.cards({ ...t, filter: f1 }, this.zonesOf(a, 'hand'), 'Play or use', { min0: o.min0, also: (g, c, x) => can(g, c, x) || use(g, c, x) }), e = this.slot(), played: Label = { pc: -1 }, done: Label = { pc: -1 }
+    this.jump(o.decline, (_g, _x, v) => !v![s].length)
+    this.how(s, e, can, use)
+    this.jump(played, (_g, _x, v) => v![e][0] !== 11)
+    this.add((g, f) => { const c = f.v[s][0], n = fee(g, c); if (take(g, c)) { useOption(g, f.p, c, n); f.v.acted = [1] } })
+    this.jump(done, () => true)
+    this.mark(played)
+    this.playIt(a, s, price)
+    this.mark(done)
+  }
+
   evolve(a: Ir, t: Ir, ok: (...k: string[]) => void, o: { min0: boolean; decline: Label }) {
-    ok('target', 'into', 'from', 'payCost', 'ignoreRequirements', 'costOverride', 'reduceCost', 'costDelta')
+    ok('target', 'into', 'from', 'payCost', 'ignoreRequirements', 'costOverride', 'reduceCost', 'costDelta', 'bindResultAs')
     if (!a.into) no('digivolve into')
     const filter: Ir = a.into.filter ?? a.into
     if (a.into.filter) only(a.into, ['filter', 'count'], 'digivolve into')
@@ -866,6 +1067,7 @@ class Builder {
     const opts = (g: Game, p: Perm, x: Ctx, v: V) => has(g, p, KW.noDigivolve) ? [] : pool(g, x, v).filter(c => { const n = price(g, p, c); return n !== null && (x.p === g.tp ? g.mem : -g.mem) - n >= -10 })
     const may = o.min0 && !isSelf(t)
     const s = this.perms(t, 'Digivolve', { min0: may && !t.sameTarget && !t.fromSelectionRef, also: (g, p, x, v) => opts(g, p, x, v).length > 0 }), k = this.slot()
+    if (a.bindResultAs) this.binds.set(a.bindResultAs, s)
     this.add((g, f) => { const p = perm(g, f.v[s][0] ?? -1); f.v[k] = []; if (p) ask(g, f, { key: k, kind: 'card', text: 'Choose a card to digivolve into', opts: opts(g, p, f, f.v), min: o.min0 ? 0 : 1 }) })
     this.jump(o.decline, (_g, _x, v) => !v![k].length)
     this.add((g, f) => {
@@ -891,18 +1093,49 @@ const TURN: Record<string, 'mine' | 'opponent' | undefined> = { YourTurn: 'mine'
 const EVENT: Record<string, [On, Side]> = {
   whenPlayed: ['anyPlayed', 'any'], whenSuspended: ['anySuspended', 'any'], whenUnsuspended: ['anyUnsuspended', 'any'], onDeletionOf: ['anyDeleted', 'any'],
   whenOneOfYoursDigivolves: ['anyEvo', 'mine'], whenAnyDigivolves: ['anyEvo', 'any'], whenOpponentAttacks: ['anyAttack', 'opponent'], whenAttacking: ['anyAttack', 'mine'],
-  whenDeletesInBattle: ['battleWon', 'mine'], whenBattleWon: ['battleWon', 'mine'], whenBlockerActivated: ['blockerUsed', 'mine'], whenMovedFromBreeding: ['anyMoved', 'mine'],
+  whenDeletesInBattle: ['battleWon', 'mine'], whenBattleWon: ['won', 'mine'], whenBlockerActivated: ['blockerUsed', 'mine'], whenMovedFromBreeding: ['anyMoved', 'mine'],
   onAddDigivolutionCards: ['underAdded', 'mine'], whenLinked: ['anyLinked', 'mine'],
   onDigivolutionCardDiscarded: ['discarded', 'mine'], onDigivolutionCardsDiscardedBatch: ['discarded', 'mine'],
   whenAttackTargetSwitched: ['switched', 'any'], whenSecurityRemoved: ['secRemoved', 'any'], whenAddSecurity: ['secAdded', 'any'],
 }
-const turnIs = (w: 'mine' | 'opponent' | undefined) => (w === 'mine' ? (g: Game, p: Seat) => g.tp === p : w === 'opponent' ? (g: Game, p: Seat) => g.tp !== p : () => true)
-const EFFECT = ['sharedUseKey', 'isFromTrash', 'trigger', 'actions', 'keywords', 'isInherited', 'isSecurity', 'isLinked', 'isFromHand', 'condition', 'frequency', 'optional', 'cost', 'timing', 'turnCondition']
+const ALWAYS = () => true
+const turnIs = (w: 'mine' | 'opponent' | undefined) => (w === 'mine' ? (g: Game, p: Seat) => g.tp === p : w === 'opponent' ? (g: Game, p: Seat) => g.tp !== p : ALWAYS)
+const EFFECT = ['sharedUseKey', 'isFromTrash', 'trigger', 'actions', 'keywords', 'isInherited', 'isSecurity', 'isLinked', 'isFromHand', 'condition', 'frequency', 'optional', 'cost', 'timing', 'turnCondition', 'keywordEffect']
 const once = (e: Ir) => (e.frequency === 'OncePerTurn' ? 1 : e.frequency === 'TwicePerTurn' ? 2 : undefined)
 const both = (a: Cond | undefined, b: Cond | undefined): Cond | undefined => (a && b ? (g, x) => a(g, x) && b(g, x) : a ?? b)
 
+/** <Fragment (n)>: trash n digivolution cards instead of being deleted. */
+const fragment = (n: number): Eff => ({
+  on: 'would', when: (g, x, subj) => subj?.uid === x.u && x.ev.target === 1 && subj.stack.length > n,
+  steps: [
+    (g, f) => { f.v.t = []; const me = perm(g, f.u); if (me && me.stack.length > n) ask(g, f, { key: 't', kind: 'card', text: `Fragment: choose ${n} digivolution cards to trash`, opts: me.stack.slice(0, -1), min: n, max: n }) },
+    (g, f) => {
+      const me = perm(g, f.u)
+      if (!me || f.v.t.length < n) return
+      for (const c of f.v.t) trashUnderCard(g, me, c)
+      fire(g, 'underTrashed', { uid: me.uid, owner: me.owner, by: f.p, cards: f.v.t }, me)
+      save(g, me.uid)
+    },
+  ],
+})
+/** <Partition (a & b)>: play one of each when it leaves, other than by your own effects or a battle. */
+function partition(spec: PartSpec[]): Eff {
+  const [a, b] = spec.map(p => material(p as Ir)), key = (v: V, k: string) => v?.[k]?.[0]
+  const some = (g: Game, x: Ctx, v?: V) => {       // the cards that can be the next one
+    const l = (perm(g, x.u)?.stack.slice(0, -1) ?? []).filter(c => def(g, c).kind === 'digimon'), first = key(v, 's')
+    return first === undefined ? l.filter(c => a(def(g, c)) && l.some(d => d !== c && b(def(g, d)))) : l.filter(c => c !== first && b(def(g, c)))
+  }
+  return {
+    on: 'would', when: (g, x, subj) => subj?.uid === x.u && x.ev.cause !== 'battle' && !(x.ev.cause === 'effect' && x.ev.by === x.p) && g.pl[x.p].noPlay[0] < g.turn && some(g, x).length > 0,
+    steps: [
+      (g, f) => ask(g, f, { key: 's', kind: 'card', text: 'Partition: choose the first card to play', opts: some(g, f) }),
+      (g, f) => ask(g, f, { key: 't', kind: 'card', text: 'Partition: choose the second card to play', opts: key(f.v, 's') === undefined ? [] : some(g, f, f.v) }),
+      (g, f) => { if (f.v.t.length) for (const c of [f.v.s[0], f.v.t[0]]) if (takeFrom(g, c)) { overflow(g, c); enter(g, c, 0, f.p) } },
+    ],
+  }
+}
 /** Continuous effects. Returns false if this action is not one. */
-function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean): void {
+function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean, d: CardDef): void {
   const out = e.isSecurity ? (s.upCont ??= []) : e.isLinked ? (s.linkCont ??= []) : e.isInherited ? s.inhCont : s.cont
   const gate = lateCondition(e.condition), c1 = lateCondition(a.condition), c2 = lateCondition(a.while)
   const late = gate.late || c1.late || c2.late
@@ -928,6 +1161,12 @@ function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
   const num = (base: number, sc: Ir | undefined) => { const n = amount(base, sc); return (g: Game, src: Perm) => n(g, ctx(src)) }
   const keyword = (k: Ir, sc?: Ir) => {
     only(k, ['keyword', 'amount'], 'keyword')
+    if (k.keyword === 'Partition' || k.keyword === 'Fragment') {
+      const list = e.isInherited ? s.inh : s.top, spec = d.partition?.[e.isInherited ? 'inh' : 'top']
+      if (sc || e.isSecurity || e.isLinked || e.condition || a.condition || !isSelf(t) || turn !== ALWAYS) no('keyword ' + k.keyword)
+      list.push(k.keyword === 'Fragment' ? fragment(k.amount ?? no('Fragment')) : partition(spec ?? no('keyword Partition')))
+    }
+    if (k.keyword === 'Progress') { if (sc || !isSelf(t)) no('keyword Progress'); out.push({ self: true, on: (g, src) => attackOf(g)?.a === src.uid && open(g, src), kw: KW.immune }); return }
     if (k.keyword === 'SecurityAttack') put({ sa: num(k.amount, sc) })
     else if (k.keyword === 'Link') { if (sc || e.isSecurity) no('Link keyword'); put({ ln: k.amount }) }
     else { if (sc) no('keyword scaling'); put({ kw: keywordBit(k.keyword) }) }
@@ -937,7 +1176,15 @@ function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
     case 'ModifyDP': ok('amount', 'scaling', 'continuous'); put({ dp: num(a.amount, a.scaling) }); return
     case 'GainKeyword': ok('keyword', 'scaling'); keyword(a.keyword, a.scaling); return
     case 'Restrict': ok('restriction', 'while', 'whileMatchesTargetFilter'); put({ kw: RESTRICT[a.restriction] ?? no('restriction ' + a.restriction) }); return
-    case 'GrantStatic': ok('grant', 'tokens'); if (a.tokens?.length) no('grant ' + a.grant); put({ kw: GRANT[a.grant] ?? no('grant ' + JSON.stringify(a.grant)) }); return
+    case 'GrantStatic': ok('grant', 'tokens', 'filter', 'topmostOnly', 'excludeKeywords')
+      if (a.grant === 'effects') {
+        if (!a.topmostOnly || a.excludeKeywords?.join() !== 'Succession' || !isSelf(t) || e.isInherited || e.isSecurity || e.condition || a.condition) no('grant effects')
+        const { controller: _, ...f } = a.filter
+        s.succ = cardFilter(f)
+        return
+      }
+      if (a.filter || a.topmostOnly || a.excludeKeywords) no('grant filter')
+      if (a.tokens?.length) no('grant ' + a.grant); put({ kw: GRANT[a.grant] ?? no('grant ' + JSON.stringify(a.grant)) }); return
     case 'GrantCanAttackUnsuspended': ok(); put({ kw: KW.hitUnsuspended }); return
     case 'Aura': {
       ok('effect', 'while', 'scaling')
@@ -963,8 +1210,9 @@ function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
       return
     }
     case 'WaiveColorRequirement': {
-      ok()
+      ok('color')
       if (!isSelf(t)) no('waive for others')
+      if (a.color) { if (a.condition) no('another colour under a condition'); (s.colorAlso ??= []).push(a.color[0].toUpperCase() + a.color.slice(1)); return }
       const w = a.condition ? condition(a.condition) : () => true
       s.noColor = (g, p) => w(g, { c: -1, u: -1, p, ev: {} })
       return
@@ -975,7 +1223,7 @@ function continuous(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
 
 function subTrigger(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean) {
   only(a, ['kind', 'event', 'sourceFilter', 'triggerFilter', 'fireCondition', 'activationCondition', 'condition', 'actions', 'cost', 'optional', 'abortOnDecline', 'notSimultaneous', 'oncePerTurnKey', 'turnScope', 'hostFilter', 'requireByEffect', 'addedDigivolutionCardFilter', 'linkedCardFilter'], 'when')
-  const [on, side] = EVENT[a.event] ?? no('event ' + a.event)
+  const [on, side0] = EVENT[a.event] ?? no('event ' + a.event), side: Side = a.event === 'whenAttacking' && !a.sourceFilter && !a.triggerFilter ? 'any' : side0   // "when a Digimon attacks"
   const sf: Ir | undefined = a.sourceFilter && a.triggerFilter ? { ...a.sourceFilter, ...a.triggerFilter } : a.sourceFilter ?? a.triggerFilter
   if (on === 'discarded' && (Object.keys(a.sourceFilter ?? {}).join() !== 'isSelfRef' || a.triggerFilter || !e.isInherited)) no('event about other digivolution cards')
   if (a.requireByEffect && on !== 'discarded') no('when.requireByEffect')
@@ -990,7 +1238,7 @@ function subTrigger(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
   const fc = a.fireCondition && condition(a.fireCondition)
   const scope = turnIs(a.turnScope === 'yourTurn' ? 'mine' : a.turnScope === 'opponentsTurn' ? 'opponent' : undefined)
   const eff: Eff = {
-    on, once: once(e), cond: both(both(c1, c2), c3),
+    on, once: once(e), cond: both(both(both(c1, c2), c3), e.delay ? armed : undefined),
     when: (g, x, subj) => {
       if (!turn(g, x.p) || !scope(g, x.p)) return false
       if (secEvent && !seats(secSide, x.p).includes(x.ev.owner!)) return false
@@ -1003,6 +1251,7 @@ function subTrigger(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean
     steps: [],
   }
   if (who?.pool) no('superlative event')
+  if (e.delay) { b.confirm('Trash this card to use its effect?', b.end); delayed(b) }
   gate(b, e)
   if (a.cost || a.optional) { if (a.cost) b.cost(a.cost, b.end); else b.confirm('Use this effect?', b.end) }
   b.actions(a.actions)
@@ -1020,9 +1269,9 @@ function gate(b: Builder, e: Ir) {
 
 /** "When it would leave the battle area, you may ..." */
 function replacement(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean) {
-  only(a, ['kind', 'event', 'mode', 'sourceFilter', 'target', 'leaveCause', 'cost', 'optional', 'actions', 'condition', 'abortOnDecline', 'exceptDigiXros', 'additionalCosts', 'affectsAll', 'into', 'amount'], 'would')
+  only(a, ['kind', 'event', 'mode', 'sourceFilter', 'target', 'leaveCause', 'cost', 'optional', 'actions', 'condition', 'abortOnDecline', 'exceptDigiXros', 'additionalCosts', 'affectsAll', 'into', 'amount', 'whileInHand', 'scaling'], 'would')
   if (a.event === 'wouldDigivolve' || a.event === 'wouldBePlayed') { cheaper(s, e, a, turn); return }
-  if (a.into || a.amount) no('would: into')
+  if (a.into || a.amount || a.whileInHand || a.scaling) no('would: into')
   if (!['wouldBeDeleted', 'wouldLeavePlay', 'wouldLeaveBattleArea'].includes(a.event)) no('event ' + a.event)
   if (a.mode !== undefined && a.mode !== 'prevent' && a.mode !== 'instead') no('would: ' + a.mode)
   const f = a.sourceFilter ?? a.target?.filter, p = permFilter(f ?? { isSelfRef: true }), cause = LEAVE_CAUSE[a.leaveCause ?? 'any'] ?? no('cause ' + a.leaveCause)
@@ -1051,12 +1300,14 @@ function replacement(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolea
 function cheaper(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolean) {
   const q: Ir = a.mode ? a : a.actions?.length === 1 ? a.actions[0] : no('would: cost')
   if (q !== a) only(q, ['kind', 'event', 'mode', 'amount', 'condition'], 'would: cost')
+  if ((a.whileInHand || a.scaling) && a.event !== 'wouldBePlayed') no('would.scaling')
+  const times = a.scaling ? scaling(a.scaling) : undefined
   if (q.kind !== 'Replacement' || q.mode !== 'reduceCost' || typeof q.amount !== 'number' || a.cost || a.optional || e.cost || e.optional || e.frequency || e.isSecurity) no('would: cost')
-  if (a.sourceFilter?.isSelfRef !== true || Object.keys(a.sourceFilter).length !== 1) no('would: cost of others')
+  if (!(a.whileInHand && !a.sourceFilter) && (a.sourceFilter?.isSelfRef !== true || Object.keys(a.sourceFilter).length !== 1)) no('would: cost of others')
   const c = both(both(e.condition && condition(e.condition), a.condition && condition(a.condition)), q !== a && q.condition ? condition(q.condition) : undefined)
   if (a.event === 'wouldBePlayed') {
     if (a.into || e.isInherited) no('would: played into');
-    (s.playLess ??= []).push((g, p) => (turn(g, p) && (!c || c(g, { c: -1, u: -1, p, ev: {} })) ? q.amount : 0))
+    (s.playLess ??= []).push((g, p, i) => (turn(g, p) && (!a.whileInHand || g.pl[p].hand.includes(i)) && (!c || c(g, { c: -1, u: -1, p, ev: {} })) ? q.amount * (times ? times(g, { c: -1, u: -1, p, ev: {} }) : 1) : 0))
     return
   }
   const into = cardFilter(a.into ?? {});
@@ -1069,6 +1320,7 @@ function delayed(b: Builder) {
 }
 const armed: Cond = (g, x) => { const me = perm(g, x.u); return !!me && me.entered !== g.turn }
 /** Can this Option card be used by an effect at all? */
+const PLAYED = ['digimon', 'tamer']
 const usable = (g: Game, c: number) => !!scriptOf(g.defs[c]).main
 export function useOption(g: Game, p: Seat, c: number, cost: number) {
   g.limbo.push(c)
@@ -1079,7 +1331,20 @@ export function useOption(g: Game, p: Seat, c: number, cost: number) {
 /** Rough check, so that a prevention that can't be paid is not offered. */
 function payable(g: Game, x: Ctx, costs: Ir[]): boolean {
   const me = perm(g, x.u)
-  return costs.every(c => c.kind === 'trashSecurityTop' ? g.pl[x.p].sec.length > 0 : c.kind === 'suspend' && isSelf(c.target) ? !!me && !me.suspended : true)
+  return costs.every(c => c.kind === 'trashSecurityTop' ? g.pl[x.p].sec.length > 0 : c.kind === 'placeAsSecurity' ? !!me && me.stack.length > 1
+    : c.kind !== 'suspend' ? true : isSelf(c.target) ? !!me && !me.suspended && !has(g, me, KW.noSuspend)
+    : matching(g, permFilter(c.target.filter ?? {}), x).filter(p => !p.suspended && !has(g, p, KW.noSuspend)).length >= (c.target.count ?? 1))
+}
+
+/** A choice between "play 1 ..." and "use 1 ..." that only differ in the kind of card is one question: "play or use 1 ...". */
+function playOrUse(a: Ir): Ir | undefined {
+  const l = (a.options as Ir[]).map(x => (Array.isArray(x) ? x : x.actions) as Ir[])
+  if (a.choose !== 1 || l.length !== 2 || l.some(x => x.length !== 1)) return
+  const [p, u] = l.map(x => x[0]), pf = p.target?.filter ?? {}, { kind: k1, zone: _1, ...f1 } = pf, { kind: k2, zone: _2, ...f2 } = u.filter ?? {}
+  const rest = ({ kind: _, target: _t, filter: _f, ...x }: Ir) => JSON.stringify(x)
+  if (p.kind !== 'PlayWithoutCost' || u.kind !== 'UseOptionWithoutCost' || u.target || !k1 || k2?.join() !== 'Option' || JSON.stringify(f1) !== JSON.stringify(f2) || rest(p) !== rest(u)) return
+  const { choose: _c, options: _o, labels: _l, ...outer } = a
+  return { ...outer, ...p, optional: !!(a.optional || p.optional), target: { ...p.target, filter: { ...f1, kind: [...k1, 'Option'] } }, chooseDualMode: true }
 }
 
 export function compileCard(i: number): Script {
@@ -1087,11 +1352,12 @@ export function compileCard(i: number): Script {
   const s: Script = { top: [], inh: [], cont: [], inhCont: [] }
   mayAfterCost = !!d.byMay
   if (!ir) return no('its effects are written as code in Aegis')
+  if (d.lacks) no('the data leaves out ' + d.lacks[0])
   if (d.dual && !d.optColors) no('DUAL card without Option colours')
   if (d.linkDp !== undefined && !ir.linkRequirement) no('link card without its requirement')
   only(ir, ['effects', 'digivolutionRequirement', 'assemblyRequirement', 'dnaDigivolveRequirement', 'keywords', 'cardId', 'baseGrantedDigivolve', 'linkRequirement'], 'card')
   const mains = (ir.effects as Ir[]).filter(e => e.trigger === 'Main' && !e.isInherited)
-  for (const k of ir.keywords ?? []) continuous(s, {}, { kind: 'GainKeyword', keyword: k }, () => true)
+  for (const k of ir.keywords ?? []) continuous(s, {}, { kind: 'GainKeyword', keyword: k }, ALWAYS, d)
   const counts = () => [s.top, s.inh, s.up ?? [], s.trash ?? [], s.link ?? []].map(l => l.length)
   const shares = new Map<string, number>()
   let before = counts(), last: Ir | undefined
@@ -1103,6 +1369,7 @@ export function compileCard(i: number): Script {
       for (let j = before[i]; j < n[i]; j++) { const id = key ? shares.get(key + i) ?? before[i] : before[i]; if (key) shares.set(key + i, id); l[j].share = id }
     })
   }
+  if (d.blastDna && !(ir.effects as Ir[]).some(e => e.isFromHand)) no('Blast DNA Digivolve')
   for (const e0 of [...ir.effects as Ir[], null]) {
     share()
     if (!e0) break
@@ -1110,12 +1377,14 @@ export function compileCard(i: number): Script {
     before = counts(); last = e
     only(e, EFFECT, 'effect')
     if (e.trigger === 'Rule') {          // extra traits were added to the card itself
-      if ((e.actions as Ir[]).some(a => a.kind !== 'GrantStatic' || a.grant !== 'trait' || !isSelf(a.target))) no('timing Rule')
+      if (!(e.actions as Ir[]).every(a => printed(d, a))) no('timing Rule')
       continue
     }
     const keys: Ir[] = e.keywords ?? [], acts: Ir[] = e.actions, sec = e.trigger === 'Security' || e.isSecurity
     if (e.isFromHand) {
-      if (e.trigger !== 'Counter' || acts.length || keys.length !== 1 || keys[0].keyword !== 'BlastDigivolve' || e.condition) no('effect from the hand')
+      if (e.trigger !== 'Counter' || acts.length || keys.length !== 1 || e.condition) no('effect from the hand')
+      if (keys[0].keyword === 'BlastDNADigivolve' && d.blastDna) { s.blastDna = true; continue }
+      if (keys[0].keyword !== 'BlastDigivolve') no('effect from the hand')
       s.blast = true
       continue
     }
@@ -1157,6 +1426,7 @@ export function compileCard(i: number): Script {
         delayed(b)
       }
       b.wantPre = !!e.cost || acts.length === 1 || !!acts[0]?.abortOnDecline
+      b.single = acts.length === 1
       gate(b, e)
       b.actions(acts)
       // A Delay card can't be used on the turn it was placed.
@@ -1164,7 +1434,7 @@ export function compileCard(i: number): Script {
       continue
     }
     if (e.trigger in TIMED) {
-      const [on, side] = TIMED[e.trigger], b = new Builder(i), turn = turnIs(side), blitz = keys.some(k => k.keyword === 'Blitz')
+      const [on, side] = TIMED[e.trigger], b = new Builder(i, d.dual === 'option' ? mains[0]?.actions : undefined), turn = turnIs(side), blitz = keys.some(k => k.keyword === 'Blitz')
       if (keys.some(k => k.keyword !== 'Blitz')) no(`keyword ${keys[0].keyword} with ${e.trigger}`)
       gate(b, e)
       b.actions(acts)
@@ -1181,17 +1451,28 @@ export function compileCard(i: number): Script {
     }
     if (!(e.trigger in TURN) && !e.isFromTrash) no('timing ' + e.trigger)
     if (keys.length === 1 && keys[0].keyword === 'Delay') {
-      if (acts.some(a => a.kind !== 'Replacement')) no('keyword Delay')
-      for (const a of acts) replacement(s, { ...e, delay: true }, a, turnIs(TURN[e.trigger]))
+      for (const a of acts) {
+        if (a.kind === 'Replacement') replacement(s, { ...e, delay: true }, a, turnIs(TURN[e.trigger]))
+        else if (a.kind === 'SubTrigger' && !e.frequency) subTrigger(s, { ...e, delay: true }, a, turnIs(TURN[e.trigger]))
+        else no('keyword Delay')
+      }
       continue
     }
     const turn = turnIs(TURN[e.trigger])
-    for (const k of keys) continuous(s, e, { kind: 'GainKeyword', keyword: k }, turn)
+    for (const k of keys) continuous(s, e, { kind: 'GainKeyword', keyword: k }, turn, d)
+    const as = acts.find(a => a.grant?.kind === 'TreatAsLevel')
+    if (as) {                                      // "also treated as Lv.6 [X] for [Y]'s DNA digivolution"
+      const nm = acts.find(a => a.grant === 'name')
+      if (as.grant.context !== 'DNADigivolution' || acts.length !== (nm ? 2 : 1) || (nm?.tokens.length ?? 1) !== 1 || acts.some(a => !isSelf(a.target)) || e.isInherited || e.condition || e.trigger !== 'AllTurns') no('treated as another level')
+      ;(s.dnaAs ??= []).push({ into: as.grant.intoNames, level: as.grant.level, ...(nm ? { name: nm.tokens[0] } : {}) })
+      continue
+    }
     for (const a of acts) {
       if (a.kind === 'SubTrigger') subTrigger(s, e, a, turn)
       else if (a.kind === 'Replacement') replacement(s, e, a, turn)
       else if (a.kind === 'CostModifier') scaledCost(s, ir, a)
-      else continuous(s, e, a, turn)
+      else if (e.trigger === 'Static' && !e.condition && printed(d, a)) continue
+      else continuous(s, e, a, turn, d)
     }
   }
   ;((ir.digivolutionRequirement ?? []) as Ir[]).forEach((r, i) => requirement(s, r, s.reqCost?.get(i)))
@@ -1227,9 +1508,17 @@ function material(m: Ir): CardPred {
   const p = cardFilter({ ...(any.length ? { nameOrTrait: any } : {}), ...(m.color ? { colors: [m.color] } : m.colors ? { colors: m.colors } : {}), ...(m.kinds ? { kind: m.kinds } : {}) })
   return d => p(d) && (m.level === undefined || d.level === m.level) && (m.levelMax === undefined || (d.level !== null && d.level <= m.levelMax)) && (m.levelMin === undefined || (d.level !== null && d.level >= m.levelMin))
 }
+/** A name or trait from a [Rule] line. Those are in the card list already. */
+const printed = (d: CardDef, a: Ir): boolean => a.kind === 'GrantStatic' && !a.condition && isSelf(a.target) && !!a.tokens?.length &&
+  (a.tokens as string[]).every(x => (a.grant === 'trait' ? allTraits(d).includes(x) : a.grant === 'name' && (nameIs(d, x.toLowerCase()) || !!d.nameHas?.includes(x))))
 /** "Cost 1 for each of your security cards". */
 function scaledCost(s: Script, ir: Ir, a: Ir) {
-  only(a, ['kind', 'costType', 'mode', 'amount', 'target', 'sourceFilter', 'duration', 'requirementIndex', 'scaling', 'residentZones'], 'cost')
+  only(a, ['kind', 'costType', 'mode', 'amount', 'target', 'sourceFilter', 'duration', 'requirementIndex', 'scaling', 'residentZones', 'handResident'], 'cost')
+  if (a.costType === 'use' && a.mode === 'delta' && isSelf(a.target) && a.scaling) {   // "add 1 to this card's use cost for each ..."
+    const n = scaling(a.scaling);
+    (s.useMore ??= []).push((g, p) => a.amount * n(g, { c: -1, u: -1, p, ev: {} }))
+    return
+  }
   if (a.costType !== 'digivolve' || a.mode !== 'set' || a.requirementIndex === undefined || !a.scaling || !isSelf(a.target) || !ir.digivolutionRequirement?.[a.requirementIndex]) no('continuous CostModifier')
   const n = scaling(a.scaling);
   (s.reqCost ??= new Map()).set(a.requirementIndex, (g: Game, p: Seat) => a.amount + n(g, { c: -1, u: -1, p, ev: {} }))
@@ -1258,10 +1547,6 @@ function requirement(s: Script, r: Ir, cost?: (g: Game, p: Seat) => number) {
     return p(d) ? (cost ? cost(g, base.owner) : r.cost) : null
   })
 }
-
-// "[Rule] Trait: Has ..." is part of the card, wherever it is.
-for (const d of CARD_LIST) for (const e of (DATA[d.no]?.effects ?? []) as Ir[]) if (e.trigger === 'Rule')
-  for (const a of e.actions as Ir[]) if (a.kind === 'GrantStatic' && a.grant === 'trait') for (const t of a.tokens) if (!d.traits.includes(t)) d.traits.push(t)
 
 setCompiler(compileCard)
 

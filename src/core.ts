@@ -6,7 +6,7 @@ export const CARD_LIST = cardData as unknown as CardDef[]
 
 // ---------- card scripts ----------
 
-export interface Stats { dp: number; sa: number; kw: number; kx: number; ln: number }   // ln = how many link cards it can have
+export interface Stats { dp: number; sa: number; kw: number; kx: number; ln: number; foe: number }   // ln = how many link cards it can have, foe = kinds of changes the opponent made
 export interface Ctx { c: number; u: number; p: Seat; ev: Ev }
 /** One step of an effect. It may ask a question, whose answer is in f.v at the next step. */
 export type Step = (g: Game, f: EffFrame) => void | typeof AGAIN | typeof STOP
@@ -19,6 +19,7 @@ export interface Eff {
   /** Must hold when it triggers and when it resolves. */
   cond?: (g: Game, x: Ctx) => boolean
   steps: Step[]
+  always?: boolean                          // works wherever its card is by then
   share?: number                            // effects with the same number share their once per turn
 }
 /** A continuous effect. self = only changes its own Digimon. late = its condition reads DP or keywords. */
@@ -37,11 +38,16 @@ export interface Script {
   noColor?: (g: Game, p: Seat) => boolean   // colour requirement waived
   upCont?: Cont[]; up?: Eff[]               // while face up in security
   trash?: Eff[]                             // while in the trash
-  playLess?: ((g: Game, p: Seat) => number)[]                                      // its own play cost goes down
+  playLess?: ((g: Game, p: Seat, c: number) => number)[]                                      // its own play cost goes down
   evoLess?: { inh: boolean; f: (g: Game, base: Perm, into: CardDef) => number }[]  // digivolving this Digimon costs less
   assembly?: Assembly[]; dna?: Dna[]
   link?: Eff[]; linkCont?: Cont[]           // while it is a link card
   linkReqs?: { cost: number; test: (d: CardDef) => boolean }[]
+  useMore?: ((g: Game, p: Seat) => number)[]                                       // its use cost goes up
+  colorAlso?: string[]                      // these also meet its colour requirements
+  succ?: (d: CardDef) => boolean            // <Succession>: which digivolution card lends its effects
+  dnaAs?: { into: string[]; name?: string; level?: number }[]                      // counts as another card for DNA digivolution into these
+  blastDna?: boolean                        // <Blast DNA Digivolve> from the hand
   blast?: boolean                           // <Blast Digivolve> from the hand
   reqCost?: Map<number, (g: Game, p: Seat) => number>                              // digivolution requirement number -> cost
 }
@@ -56,7 +62,8 @@ export const setCompiler = (f: (i: number) => Script) => { compiler = f }
 export const scriptOf = (i: number): Script => SCRIPTS[i] ??= compiler(i)
 /** Filters that lasting player-wide effects refer to by number. */
 export type PermPred = (g: Game, t: Perm, x: Ctx) => boolean
-export const FILTERS: PermPred[] = [() => true]
+/** For WideMod.fl. late = it reads DP or keywords, so it's left out while those are being worked out for another card. */
+export const FILTERS: { test: PermPred; late: boolean }[] = [{ test: () => true, late: false }]
 
 // ---------- lookups ----------
 
@@ -75,21 +82,45 @@ export const permOrRaise = (g: Game, uid: number): Perm | undefined =>
   perm(g, uid) ?? (g.pl[0].raise?.uid === uid ? g.pl[0].raise : g.pl[1].raise?.uid === uid ? g.pl[1].raise : undefined)
 export const digimon = (g: Game, p: Seat): Perm[] => g.pl[p].area.filter(x => x.kind === 'D')
 
+/** The digivolution card whose effects this Digimon has through <Succession>, or -1. */
+function lent(g: Game, p: Perm): number {
+  const f = scr(g, topCard(p)).succ
+  if (f) for (let i = p.stack.length - 2; i >= 0; i--) if (f(def(g, p.stack[i]))) return p.stack[i]
+  return -1
+}
 let depth = 0
+/** What an unaffected Digimon leaves out: 1 = all effects of the opponent, 2 = those of their Digimon, 4 = their DP reductions. */
 export function stats(g: Game, p: Perm): Stats {
+  const s = calc(g, p, 0)
+  if (!s.foe) return s
+  const skip = (s.kw & KW.immune ? 1 : 0) | (s.kx & -KX.immuneDigimon ? 2 : 0) | (s.kx & -KX.foeNoMinus ? 4 : 0)
+  return skip & s.foe ? calc(g, p, skip) : s
+}
+function calc(g: Game, p: Perm, skip: number): Stats {
   const n = p.stack.length - 1, d = def(g, p.stack[n])
-  const s: Stats = { dp: d.dp ?? 0, sa: 1, kw: 0, kx: 0, ln: 1 }
+  const s: Stats = { dp: d.dp ?? 0, sa: 1, kw: 0, kx: 0, ln: 1, foe: 0 }
+  const out = (by: Seat | undefined, dig: boolean | undefined, less: boolean) => {
+    if (by === undefined || by === p.owner) return false
+    const k = 1 | (dig ? 2 : 0) | (less ? 4 : 0)
+    s.foe |= k
+    return (k & skip) !== 0
+  }
   const add = (c: Cont, src: Perm) => {
     if ((c.late && depth > 1) || !c.on(g, src, p)) return
+    const dp = c.dp ? c.dp(g, src) : 0
+    if (src.owner !== p.owner && out(src.owner, src.kind === 'D', dp < 0)) return
     if (c.kw) addKw(s, c.kw)
-    if (c.dp) s.dp += c.dp(g, src)
+    s.dp += dp
     if (c.sa) s.sa += c.sa(g, src)
     if (c.ln) s.ln += c.ln
   }
-  for (const m of p.mods) addStat(s, m)
+  const mod = (m: Mod, by: Seat | undefined) => { if (!out(by, m.d, m.t === 'dp' && m.v < 0)) addStat(s, m) }
+  for (const m of p.mods) mod(m, m.by)
   if (g.pl[0].raise === p || g.pl[1].raise === p) return s
   depth++
-  for (const m of g.pl[p.owner].wide) if (p.kind === 'D' && FILTERS[m.fl](g, p, m)) addStat(s, m)
+  for (const m of g.pl[p.owner].wide) if (p.kind === 'D' && !(FILTERS[m.fl].late && depth > 1) && FILTERS[m.fl].test(g, p, m)) mod(m, m.p)
+  const l0 = lent(g, p)
+  if (l0 >= 0) for (const c of scr(g, l0).cont) if (c.self) add(c, p)
   for (let i = n; i >= 0; i--) {
     const x = scr(g, p.stack[i])
     for (const c of i === n ? x.cont : x.inhCont) if (c.self) add(c, p)
@@ -101,11 +132,13 @@ export function stats(g: Game, p: Perm): Stats {
   for (const pl of g.pl) for (const q of pl.area) {
     for (const l of q.links) for (const c of scr(g, l).linkCont ?? []) if (!c.self) add(c, q)
     for (const c of scr(g, topCard(q)).cont) if (!c.self) add(c, q)
+    const k = lent(g, q)
+    if (k >= 0) for (const c of scr(g, k).cont) if (!c.self) add(c, q)
     if (g.inhAura) for (let i = q.stack.length - 2; i >= 0; i--) for (const c of scr(g, q.stack[i]).inhCont) if (!c.self) add(c, q)
   }
   for (const c of g.up) {
     const l = scr(g, c).upCont
-    if (l) { const src: Perm = { uid: -1, owner: ownerOf(g, c), kind: 'O', stack: [c], suspended: false, entered: 0, links: [], mods: [], used: [] }; for (const k of l) add(k, src) }
+    if (l) { const src: Perm = { uid: -1, owner: ownerOf(g, c), kind: def(g, c).kind === 'digimon' ? 'D' : 'O', stack: [c], suspended: false, entered: 0, links: [], mods: [], used: [] }; for (const k of l) add(k, src) }
   }
   depth--
   if (s.sa < 0) s.sa = 0
@@ -123,7 +156,7 @@ export const has = (g: Game, p: Perm, k: number) => (k < 0 ? stats(g, p).kx & -k
 export function securityDp(g: Game, p: Seat, c: number): number {
   let dp = def(g, c).dp ?? 0
   for (const m of g.pl[p].secMods) dp += m.v
-  for (const q of g.pl[p].area) dp += scr(g, topCard(q)).secDp?.(g, q) ?? 0
+  for (const q of g.pl[p].area) { const l = lent(g, q); dp += (scr(g, topCard(q)).secDp?.(g, q) ?? 0) + (l >= 0 ? scr(g, l).secDp?.(g, q) ?? 0 : 0) }
   return dp
 }
 
@@ -156,7 +189,7 @@ export function ask(g: Game, f: Frame & { v: Record<string, number[]> }, a: Ask)
 // ---------- triggers ----------
 
 /** Effects that come with a keyword. Triggers refer to them with w = 'key'. */
-export const KEY = { retaliation: 0, raid: 1, alliance: 2, fortitude: 3, vortex: 4, evade: 5, barrier: 6, armorPurge: 7, scapegoat: 8, execute: 9, ascension: 10, assembly: 11, blast: 12 } as const
+export const KEY = { retaliation: 0, raid: 1, alliance: 2, fortitude: 3, vortex: 4, evade: 5, barrier: 6, armorPurge: 7, scapegoat: 8, execute: 9, ascension: 10, assembly: 11, blast: 12, engage: 13, executeEnd: 14, endMemory: 15, blastDna: 16 } as const
 const others = (g: Game, x: { u: number; p: Seat }) => digimon(g, x.p).filter(q => q.uid !== x.u)
 const raidTargets = (g: Game, p: Seat) => {
   const l = digimon(g, opp(p)).filter(q => !q.suspended), dp = l.map(q => dpOf(g, q)), max = Math.max(...dp)
@@ -176,10 +209,10 @@ const KEYS: Eff[] = [
       addMod(g, me, 'dp', dpOf(g, t), -1); addMod(g, me, 'sa', 1, -1); suspend(g, t)
     },
   ] },
-  { on: 'deletion', steps: [(g, f) => { if (removeFrom(g.pl[ownerOf(g, f.c)].trash, f.c)) enter(g, f.c, 0) }] },
+  { on: 'deletion', steps: [(g, f) => { if (canPlay(g, f.p, f.c) && removeFrom(g.pl[ownerOf(g, f.c)].trash, f.c)) enter(g, f.c, 0, f.p) }] },
   { steps: [
     (g, f) => ask(g, f, { key: 't', kind: 'perm', text: 'Vortex: attack a Digimon?', min: 0,
-      opts: perm(g, f.u) && !perm(g, f.u)!.suspended && !has(g, perm(g, f.u)!, KW.noAttack) ? attackTargets(g, perm(g, f.u)!).filter(t => t >= 0) : [] }),
+      opts: perm(g, f.u) && !perm(g, f.u)!.suspended && !(stats(g, perm(g, f.u)!).kw & (KW.noAttack | KW.noSuspend)) ? attackTargets(g, perm(g, f.u)!).filter(t => t >= 0) : [] }),
     (g, f) => { if (f.v.t.length) startAttack(g, f.u, f.v.t[0]) },
   ] },
   { steps: [(g, f) => { const t = perm(g, f.ev.uid!); if (t && !t.suspended) { suspend(g, t); save(g, t.uid) } }] },
@@ -204,8 +237,7 @@ const KEYS: Eff[] = [
       ask(g, f, { key: 't', kind: 'attack', text: 'Execute: attack, then delete this Digimon?', min: 0,
         opts: me && canAttack(g, me, s!) ? [...s!.kw & KW.noAttackPlayer ? [] : [-1], ...s!.kw & KW.noAttackDigimon ? [] : digimon(g, opp(f.p)).map(q => q.uid)] : [] })
     },
-    (g, f) => { if (!f.v.t.length) return STOP; startAttack(g, f.u, f.v.t[0]) },
-    (g, f) => { const me = perm(g, f.u); if (me) leave(g, [me], { by: f.p }) },
+    (g, f) => { if (f.v.t.length && startAttack(g, f.u, f.v.t[0])) attackOf(g)!.v.ex = [1] },
   ] },
   { on: 'deletion', steps: [
     (g, f) => ask(g, f, { key: 't', kind: 'choice', text: 'Ascension: put this card on top of your security?', opts: [1, 0] }),
@@ -226,7 +258,42 @@ const KEYS: Eff[] = [
     (g, f) => ask(g, f, { key: 't', kind: 'perm', text: `Blast Digivolve into ${def(g, f.c).name}: choose a Digimon`, opts: blastBases(g, f.p, f.c).map(q => q.uid) }),
     (g, f) => { const t = f.v.t.length ? perm(g, f.v.t[0]) : undefined; if (t && removeFrom(g.pl[f.p].hand, f.c)) digivolve(g, t, f.c, 0, f.p) },
   ] },
+  { steps: [
+    (g, f) => { const me = perm(g, f.u); ask(g, f, { key: 't', kind: 'attack', text: 'Engage: attack?', min: 0, opts: me && canAttack(g, me) ? attackTargets(g, me) : [] }) },
+    (g, f) => { if (f.v.t.length) startAttack(g, f.u, f.v.t[0]) },
+  ] },
+  { steps: [(g, f) => { const me = perm(g, f.u); if (me) leave(g, [me], { by: f.p }) }] },
+  { always: true, steps: [(g, f) => memory(g, f.p, f.ev.by!)] },
+  { steps: [
+    (g, f) => ask(g, f, { key: 't', kind: 'perm', text: `Blast DNA digivolve into ${def(g, f.c).name}: choose a Digimon`, opts: [...new Set(blastPairs(g, f.p, f.c).map(q => q[0].uid))] }),
+    (g, f) => ask(g, f, { key: 'h', kind: 'card', text: 'Choose the other card from your hand', opts: blastPairs(g, f.p, f.c).filter(q => q[0].uid === f.v.t[0]).map(q => q[1]) }),
+    (g, f) => { if (f.v.h?.length) ask(g, f, { key: 'k', kind: 'choice', text: `Which card goes on top?\n${def(g, f.v.h[0]).name}\n${topDef(g, perm(g, f.v.t[0])!).name}`, opts: [10, 11] }) },
+    (g, f) => {
+      const t = perm(g, f.v.t[0] ?? -1), m = f.v.h?.[0]
+      if (!t || m === undefined || !removeFrom(g.pl[f.p].hand, f.c)) return
+      removeFrom(g.pl[f.p].hand, m)
+      log(g, 'reveal', f.p, { cards: [m, f.c] })
+      const x: Perm = { uid: g.nextUid++, owner: f.p, kind: 'D', stack: [m], suspended: false, entered: 0, links: [], mods: [], used: [] }
+      g.pl[f.p].area.push(x)
+      dnaDigivolve(g, f.v.k[0] === 10 ? x : t, f.v.k[0] === 10 ? t : x, f.c, 0, f.p)
+    },
+  ] },
 ]
+/** A Digimon and a card in the hand that <Blast DNA Digivolve> can use. */
+function blastPairs(g: Game, p: Seat, c: number): [Perm, number][] {
+  const [a, b] = def(g, c).blastDna!, is = (d: CardDef, n: string) => d.name === n || !!d.aka?.includes(n), out: [Perm, number][] = []
+  for (const x of digimon(g, p)) if (!has(g, x, KW.noDigivolve)) for (const d of asDna(g, x, c)) for (const m of g.pl[p].hand)
+    if (m !== c && ((is(d, a) && is(def(g, m), b)) || (is(d, b) && is(def(g, m), a))) && scr(g, c).dna?.some(r => (r.a(d) && r.b(def(g, m))) || (r.b(d) && r.a(def(g, m)))) && !out.some(o => o[0] === x && o[1] === m)) out.push([x, m])
+  return out
+}
+/** May this player's effects play this card? */
+export const canPlay = (g: Game, p: Seat, c: number) => { const k = def(g, c).kind; return !(g.pl[p].noPlay[k === 'tamer' ? 1 : 0] >= g.turn) }
+/** Is this effect the effect of a Digimon? [Security] effects of Digimon cards are (15-2). */
+export const ofDigimon = (g: Game, x: { c: number; u: number; w: Where }): boolean => {
+  if (x.w === 'main') return false
+  const q = permOrRaise(g, x.u)
+  return q ? q.kind === 'D' : def(g, x.c).kind === 'digimon' || def(g, x.c).kind === 'egg'
+}
 const blastBases = (g: Game, p: Seat, c: number) => digimon(g, p).filter(x => !has(g, x, KW.noDigivolve) && evoCost(g, x, c) !== null)
 /** One step that repeats until all cards for the Assembly are chosen and taken from the trash. */
 export function pickMaterial(g: Game, f: EffFrame, c: number, which: number, key: string): void | typeof AGAIN {
@@ -293,6 +360,11 @@ function collect(g: Game, p: Perm, on: On, ev: Ev, subj: Perm | undefined, out =
       out.push(t)
     }
   }
+  const l = lent(g, p)
+  if (l >= 0) scr(g, l).top.forEach((x, e) => {
+    const t: Trigger = { c: l, u: p.uid, e, w: 'top', p: p.owner, ev }
+    if (x.on === on && !usedUp(p, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || x.cond(g, t))) out.push(t)
+  })
   for (const c of p.links) {
     const list = scr(g, c).link
     if (!list || (on === 'linking' && c !== ev.c)) continue
@@ -322,13 +394,23 @@ export function fire(g: Game, on: On, ev: Ev, subj?: Perm, only?: Perm) {
 }
 function stillValid(g: Game, t: Trigger): boolean {
   const x = effOf(g, t)
-  if (x.on === 'deletion' || x.on === 'discarded') return true
+  if (x.on === 'deletion' || x.on === 'discarded' || x.always) return true
   if (t.w === 'up' || t.w === 'trash') return (t.w === 'up' ? g.up : g.pl[t.p].trash).includes(t.c) && !usedUp({ used: g.usedUp }, x, t) && (!x.cond || x.cond(g, t))
   const p = perm(g, t.u)
   if (!p) return false
   if (x.on === 'evo' && has(g, p, KX.noEvoFx)) return false
-  if (t.w === 'link' ? !p.links.includes(t.c) : t.w === 'inh' ? topCard(p) === t.c || !p.stack.includes(t.c) : topCard(p) !== t.c) return false
+  if (t.w === 'link' ? !p.links.includes(t.c) : t.w === 'inh' ? topCard(p) === t.c || !p.stack.includes(t.c) : topCard(p) !== t.c && lent(g, p) !== t.c) return false
   return !usedUp(p, x, t) && (!x.cond || x.cond(g, t))
+}
+
+/** Effects with one timing that another effect may use now. */
+export function usableEffects(g: Game, p: Perm, on: On, by: Seat): Trigger[] {
+  const out: Trigger[] = [], ev: Ev = { uid: p.uid, owner: p.owner, by }, l = lent(g, p)
+  if (on === 'evo' && has(g, p, KX.noEvoFx)) return out
+  const from = (c: number, w: 'top' | 'inh') => scr(g, c)[w].forEach((x, e) => { const t: Trigger = { c, u: p.uid, e, w, p: by, ev }; if (x.on === on && !usedUp(p, x, t) && (!x.cond || x.cond(g, t))) out.push(t) })
+  p.stack.forEach(c => from(c, c === topCard(p) ? 'top' : 'inh'))
+  if (l >= 0) from(l, 'top')
+  return out
 }
 
 // ---------- changes to the game ----------
@@ -382,12 +464,17 @@ export function hatch(g: Game, p: Seat): boolean {
   log(g, 'hatch', p, { uid: pl.raise.uid, card: c })
   return true
 }
-export function trashSecurity(g: Game, p: Seat, by: number) {
-  const c = popSec(g, p)
-  if (c === undefined) return
-  log(g, 'securityTrash', p, { card: c })
-  g.pl[p].trash.push(c)
-  fire(g, 'secRemoved', { owner: p, by, cards: [c] })
+/** Trashes the top n security cards at the same time. */
+export function trashSecurity(g: Game, p: Seat, by: number, n = 1): number {
+  const cards: number[] = []
+  while (cards.length < n && g.pl[p].sec.length) {
+    const c = popSec(g, p)!
+    log(g, 'securityTrash', p, { card: c })
+    g.pl[p].trash.push(c)
+    cards.push(c)
+  }
+  if (cards.length) fire(g, 'secRemoved', { owner: p, by, cards })
+  return cards.length
 }
 export function suspend(g: Game, p: Perm) {
   if (p.suspended) return
@@ -401,8 +488,8 @@ export function unsuspend(g: Game, p: Perm) {
   log(g, 'unsuspend', p.owner, { uid: p.uid })
   fire(g, 'anyUnsuspended', { uid: p.uid, owner: p.owner }, p)
 }
-export function addMod(g: Game, p: Perm, t: Mod['t'], v: number, until: number) {
-  p.mods.push({ t, v, until })
+export function addMod(g: Game, p: Perm, t: Mod['t'], v: number, until: number, by: Seat = p.owner, d = false) {
+  p.mods.push(by === p.owner ? { t, v, until } : { t, v, until, by, d })
   if (t === 'dp' && v < 0) g.neg = true
   log(g, 'buff', p.owner, { uid: p.uid, kind: t, value: v, until })
 }
@@ -421,9 +508,16 @@ export function enter(g: Game, c: number, cost: number, by: number = -1, noOnPla
   return x
 }
 
+/** Play a Digimon into the empty breeding area. Nothing triggers there. */
+export function enterRaise(g: Game, c: number, cost: number) {
+  const p = ownerOf(g, c)
+  g.pl[p].raise = { uid: g.nextUid++, owner: p, kind: 'D', stack: [c], suspended: false, entered: g.turn, links: [], mods: [], used: [] }
+  log(g, 'play', p, { uid: g.pl[p].raise!.uid, card: c, cost, breeding: true })
+}
 /** Start removing permanents. Effects that prevent it get their chance first. The effect that asked finds the uids that really left in f.v.gone. */
 export function leave(g: Game, perms: Perm[], o: { to?: LeaveTo; cause?: 'battle' | 'effect' | 'zero'; by?: number; foes?: Perm[] }) {
-  if (perms.length) g.stack.push({ k: 'leave', pc: 0, uids: perms.map(p => p.uid), to: o.to ?? 'trash', cause: o.cause ?? 'effect', by: o.by ?? -1, foes: (o.foes ?? []).map(p => p.uid), list: [], v: { saved: [], no: [], tried: [] } })
+  const src = g.stack[g.stack.length - 1]
+  if (perms.length) g.stack.push({ k: 'leave', d: src?.k === 'eff' && ofDigimon(g, src), pc: 0, uids: perms.map(p => p.uid), to: o.to ?? 'trash', cause: o.cause ?? 'effect', by: o.by ?? -1, foes: (o.foes ?? []).map(p => p.uid), list: [], v: { saved: [], no: [], tried: [] } })
 }
 type LeaveFrame = Extract<Frame, { k: 'leave' }>
 export const leaving = (g: Game): LeaveFrame | undefined => { for (let i = g.stack.length - 1; i >= 0; i--) { const f = g.stack[i]; if (f.k === 'leave') return f } }
@@ -435,7 +529,7 @@ function protectedFrom(g: Game, p: Perm, f: LeaveFrame): boolean {
   if (f.cause === 'zero') return false
   const { kw, kx } = stats(g, p)
   if (f.cause === 'battle') return (kw & KW.noBattleDelete) !== 0
-  if (kw & KW.immune && f.by === opp(p.owner)) return true
+  if (f.by === opp(p.owner) && (kw & KW.immune || (f.d && kx & -KX.immuneDigimon))) return true
   if (kx & -KX.foeNoReturn && f.by === opp(p.owner) && ['hand', 'deckTop', 'deckBottom'].includes(f.to)) return true
   return (kw & (f.to === 'trash' ? KW.noEffectDelete : KW.noReturn)) !== 0
 }
@@ -511,6 +605,8 @@ function leaveStep(g: Game, f: LeaveFrame) {
   if (f.to === 'trash') gone.forEach((p, i) => {
     fire(g, 'anyDeleted', evs[i], p)
     const w = f.cause === 'battle' ? perm(g, f.foes[f.uids.indexOf(p.uid)]) : undefined
+    const at = attackOf(g)
+    if (w && at?.a === w.uid && has(g, w, KW.piercing)) at.v.pw = [1]
     if (w) fire(g, 'battleWon', { uid: w.uid, owner: w.owner, target: p.uid, c: topCard(p) }, w)
   })
 }
@@ -582,23 +678,28 @@ export function digivolve(g: Game, x: Perm, c: number, cost: number, by: number 
 }
 
 /** Two Digimon become one new Digimon, a's cards above b's. */
-export function dnaDigivolve(g: Game, a: Perm, b: Perm, c: number, cost: number, by: number = -1): Perm {
+export function dnaDigivolve(g: Game, a: Perm, b: Perm, c: number, cost: number, by: number = -1): Perm {   // by = player whose effect did it
   for (const q of [a, b]) for (const l of q.links.slice()) trashLink(g, q, l)
   const area = g.pl[a.owner].area, x: Perm = { uid: g.nextUid++, owner: a.owner, kind: 'D', stack: [...b.stack, ...a.stack, c], suspended: false, entered: 0, links: [], mods: [], used: [] }
   area.splice(area.indexOf(a), 1); area.splice(area.indexOf(b), 1); area.push(x)
   log(g, 'dna', a.owner, { uid: x.uid, from: [a.uid, b.uid], card: c, cost })
   draw(g, a.owner, 1)
-  const ev: Ev = { uid: x.uid, owner: x.owner, by }
+  const ev: Ev = { uid: x.uid, owner: x.owner, by, dna: true }
   fire(g, 'evo', ev, x, x)
   fire(g, 'anyEvo', ev, x)
   return x
+}
+/** What a Digimon counts as when it DNA digivolves into card c. */
+function asDna(g: Game, x: Perm, c: number): CardDef[] {
+  const d = topDef(g, x), l = lent(g, x), into = def(g, c).name
+  return [d, ...[...scr(g, topCard(x)).dnaAs ?? [], ...(l >= 0 ? scr(g, l).dnaAs ?? [] : [])].filter(a => a.into.includes(into)).map(a => ({ ...d, name: a.name ?? d.name, level: a.level ?? d.level }))]
 }
 /** Every way to DNA digivolve into a card: [above, below, cost]. */
 export function dnaPairs(g: Game, p: Seat, c: number): [Perm, Perm, number][] {
   const out: [Perm, Perm, number][] = [], l = scr(g, c).dna
   if (!l) return out
   const own = digimon(g, p).filter(x => !has(g, x, KW.noDigivolve))
-  for (const d of l) for (const a of own) if (d.a(topDef(g, a))) for (const b of own) if (a !== b && d.b(topDef(g, b)) && !out.some(o => o[0] === a && o[1] === b)) out.push([a, b, d.cost])
+  for (const d of l) for (const a of own) if (asDna(g, a, c).some(d.a)) for (const b of own) if (a !== b && asDna(g, b, c).some(d.b) && !out.some(o => o[0] === a && o[1] === b)) out.push([a, b, d.cost])
   return out
 }
 
@@ -607,7 +708,8 @@ export function dnaPairs(g: Game, p: Seat, c: number): [Perm, Perm, number][] {
 export const attackOf = (g: Game) => { for (let i = g.stack.length - 1; i >= 0; i--) { const f = g.stack[i]; if (f.k === 'attack') return f } }
 export function switchAttack(g: Game, to: number) {
   const f = attackOf(g)
-  if (!f || f.t === to) return
+  const a = f && perm(g, f.a)
+  if (!f || f.t === to || (a && has(g, a, KX.noSwitch))) return
   f.t = to
   log(g, 'switch', g.tp, { uid: f.a, target: to < 0 ? 'player' : to })
   fire(g, 'switched', { uid: f.a, target: to, owner: perm(g, f.a)?.owner }, perm(g, f.a))
@@ -619,20 +721,33 @@ export function attackTargets(g: Game, x: Perm, s = stats(g, x)): number[] {
   if (!(s.kw & KW.noAttackDigimon)) for (const y of g.pl[opp(x.owner)].area) if (y.kind === 'D' && (y.suspended || s.kw & KW.hitUnsuspended)) out.push(y.uid)
   return out
 }
-/** free = the attacker does not suspend. */
-export function startAttack(g: Game, a: number, t: number, free = false) {
-  if (attackOf(g)) return                        // no attack during another attack
-  if (perm(g, a)?.owner === g.tp) g.attacked = true
-  g.stack.push({ k: 'attack', pc: 0, a, t, done: 0, free, list: [], v: {} })
+/** Declares an attack. The rest of it waits until the running effect and everything else that triggered is done (11-1-4),
+ *  so its frame goes right above the turn. free = the attacker does not suspend. */
+export function startAttack(g: Game, a: number, t: number, free = false): boolean {
+  const x = perm(g, a)
+  if (attackOf(g) || !x) return false            // no attack during another attack
+  if (x.owner === g.tp) g.attacked = true
+  g.stack.splice(1, 0, { k: 'attack', pc: 1, a, t, done: 0, free, list: [], v: {} })
+  log(g, 'attack', x.owner, { uid: a, target: t < 0 ? 'player' : t })
+  if (!free) suspend(g, x)
+  const ev: Ev = { uid: a, target: t, owner: x.owner }
+  fire(g, 'attack', ev, x, x)
+  fire(g, 'anyAttack', ev, x)
+  const kw = stats(g, x).kw
+  if (kw & KW.raid) g.trig.push(keyTrig(g, x, KEY.raid, ev))
+  if (kw & KW.alliance) g.trig.push(keyTrig(g, x, KEY.alliance, ev))
+  return true
 }
 
 // ---------- legal moves ----------
 
 export function playCost(g: Game, c: number): number {
   let n = def(g, c).cost ?? 0
-  for (const f of scr(g, c).playLess ?? []) n -= f(g, ownerOf(g, c))
+  for (const f of scr(g, c).playLess ?? []) n -= f(g, ownerOf(g, c), c)
   return Math.max(0, n)
 }
+/** What using a card as an Option costs. */
+export const useCost = (g: Game, c: number): number => (scr(g, c).useMore ?? []).reduce((n, f) => n + f(g, ownerOf(g, c)), playCost(g, c))
 
 const canPay = (g: Game, cost: number) => g.mem - cost >= -10
 
@@ -644,17 +759,18 @@ export function evoCost(g: Game, p: Perm, c: number): number | null {
   const alt = (v: number | null) => { if (v !== null && (best === null || v < best)) best = v }
   for (const f of scr(g, c).reqs ?? []) alt(f(g, p))
   if (g.pl[p.owner].raise === p) return best
-  for (const f of scr(g, topCard(p)).altEvo ?? []) alt(f(g, p, into))
-  if (best !== null) for (const q of p.stack) for (const l of scr(g, q).evoLess ?? []) if (l.inh === (q !== topCard(p))) best = Math.max(0, best - l.f(g, p, into))
+  const l0 = lent(g, p)
+  for (const c0 of l0 >= 0 ? [topCard(p), l0] : [topCard(p)]) for (const f of scr(g, c0).altEvo ?? []) alt(f(g, p, into))
+  if (best !== null) for (const q of p.stack) for (const l of scr(g, q).evoLess ?? []) if (l.inh === (q !== topCard(p)) || (q === l0 && !l.inh)) best = Math.max(0, best - l.f(g, p, into))
   return best
 }
 export function canUse(g: Game, p: Seat, c: number): boolean {
   const d = def(g, c)
-  return (d.kind === 'option' || d.dual === 'option') && (hasColors(g, p, d.optColors ?? d.colors) || !!scr(g, c).noColor?.(g, p))
+  return (d.kind === 'option' || d.dual === 'option') && (hasColors(g, p, d.optColors ?? d.colors, scr(g, c).colorAlso) || !!scr(g, c).noColor?.(g, p))
 }
-function hasColors(g: Game, p: Seat, colors: string[]): boolean {
-  const pl = g.pl[p]
-  return colors.every(c => pl.area.some(x => x.kind !== 'O' && topDef(g, x).colors.includes(c)))   // the breeding area does not count (3-4-7-8)
+function hasColors(g: Game, p: Seat, colors: string[], also: string[] = []): boolean {
+  const have = g.pl[p].area.flatMap(x => (x.kind !== 'O' ? topDef(g, x).colors : []))
+  return colors.every(c => have.includes(c)) || also.some(c => have.includes(c))   // the breeding area does not count (3-4-7-8)
 }
 export function canAttack(g: Game, x: Perm, s = stats(g, x)): boolean {
   return x.kind === 'D' && !x.suspended && (x.entered !== g.turn || (s.kw & KW.rush) !== 0) && !(s.kw & (KW.noAttack | KW.noSuspend))
@@ -664,7 +780,7 @@ function mainMoves(g: Game): Mv[] {
   const linkMoves = (c: number) => { if (scr(g, c).linkReqs) for (const x of pl.area) { const cost = linkCost(g, x, c); if (cost !== null && canPay(g, cost)) out.push({ t: 'link', c, u: x.uid, cost }) } }
   for (const c of pl.hand) {
     const d = def(g, c), cost = playCost(g, c)
-    if (d.kind === 'option' || d.dual === 'option') { if (canPay(g, cost) && canUse(g, p, c)) out.push({ t: 'option', c, cost }) }
+    if (d.kind === 'option' || d.dual === 'option') { const n = useCost(g, c); if (canPay(g, n) && canUse(g, p, c)) out.push({ t: 'option', c, cost: n }) }
     if (d.kind !== 'option') {
       if (canPay(g, cost)) out.push({ t: 'play', c, cost })
       if (scr(g, c).assembly) for (const asm of assemblies(g, c)) { const less = Math.max(0, cost - scr(g, c).assembly![asm].less); if (canPay(g, less)) out.push({ t: 'play', c, cost: less, asm }) }
@@ -679,10 +795,10 @@ function mainMoves(g: Game): Mv[] {
     if (scr(g, c).dna) for (const [a, b, cost] of dnaPairs(g, p, c)) if (canPay(g, cost)) out.push({ t: 'dna', c, u: a.uid, v: b.uid, cost })
   }
   for (const x of pl.area) {
-    const c = topCard(x), top = scr(g, c).top
-    linkMoves(c)
-    for (let e = 0; e < top.length; e++)
-      if (!top[e].on && !usedUp(x, top[e], { c, e, w: 'top' }) && (!top[e].cond || top[e].cond!(g, { c, u: x.uid, p, ev: {} }))) out.push({ t: 'act', c, u: x.uid, e })
+    const c0 = topCard(x), l = lent(g, x)
+    linkMoves(c0)
+    for (const c of l >= 0 ? [c0, l] : [c0]) { const top = scr(g, c).top; for (let e = 0; e < top.length; e++)
+      if (!top[e].on && !usedUp(x, top[e], { c, e, w: 'top' }) && (!top[e].cond || top[e].cond!(g, { c, u: x.uid, p, ev: {} }))) out.push({ t: 'act', c, u: x.uid, e }) }
     if (x.kind !== 'D') continue
     const s = stats(g, x)
     if (canAttack(g, x, s)) for (const to of attackTargets(g, x, s)) out.push({ t: 'attack', u: x.uid, to })
@@ -707,6 +823,7 @@ export function apply(g: Game, m: Mv) {
   const q = g.pend!
   if (m.t === 'pick' || m.t === 'done') {
     if (m.t === 'pick') q.chosen.push(m.o)
+    if (q.kind === 'order' && q.min === q.opts.length && q.chosen.length === q.min - 1) q.chosen.push(q.opts.find(o => !q.chosen.includes(o))!)   // the last one has only one place left
     if (m.t === 'pick' && q.chosen.length < q.max) return
     g.pend = null
     ;(g.stack[g.stack.length - 1] as Frame & { v: Record<string, number[]> }).v[q.key] = q.chosen
@@ -778,7 +895,7 @@ export function run(g: Game) {
   while (g.winner === -1 && !g.pend) {
     if (++n > 20000) throw new Error('the game runs in circles')
     const f = g.stack[g.stack.length - 1]
-    if (f.k !== 'eff' && f.k !== 'leave' && !(f.k === 'option' && f.pc)) {      // never in the middle of an effect, and a used Option goes first (9-1-5)
+    if (f.k !== 'eff' && f.k !== 'leave' && f.k !== 'option') {      // never in the middle of an effect, and a used Option goes first (9-1-5)
       if (g.linked && badLinks(g)) continue
       if (g.neg && zeroDp(g)) continue
       if (g.trig.length) {                       // new triggers resolve before older ones that are still waiting
@@ -906,6 +1023,8 @@ function setupStep(g: Game, f: Extract<Frame, { k: 'setup' }>) {
   }
 }
 
+/** Can't unsuspend in an unsuspend phase. */
+const resting = (g: Game, x: Perm) => has(g, x, KW.noUnsuspend) || has(g, x, KX.noUnsuspendPhase)
 function setPhase(g: Game, phase: Game['phase']) { g.phase = phase; log(g, 'phase', g.tp, { phase }) }
 
 function turnStep(g: Game, f: Extract<Frame, { k: 'turn' }>) {
@@ -922,8 +1041,8 @@ function turnStep(g: Game, f: Extract<Frame, { k: 'turn' }>) {
       break
     case 1:
       setPhase(g, 'unsuspend')
-      for (const x of pl.area) if (x.suspended && !has(g, x, KW.noUnsuspend)) unsuspend(g, x)
-      for (const x of g.pl[opp(p)].area) if (x.suspended && (stats(g, x).kw & (KW.reboot | KW.noUnsuspend)) === KW.reboot) unsuspend(g, x)
+      for (const x of pl.area) if (x.suspended && !resting(g, x)) unsuspend(g, x)
+      for (const x of g.pl[opp(p)].area) if (x.suspended && has(g, x, KW.reboot) && !resting(g, x)) unsuspend(g, x)
       break
     case 2:
       setPhase(g, 'draw')
@@ -960,6 +1079,9 @@ function turnStep(g: Game, f: Extract<Frame, { k: 'turn' }>) {
       fire(g, 'endTurn', { owner: p })
       for (const x of pl.area) if (x.kind === 'D' && has(g, x, KW.vortex)) g.trig.push(keyTrig(g, x, KEY.vortex, {}))
       for (const x of pl.area) if (x.kind === 'D' && has(g, x, KX.execute)) g.trig.push(keyTrig(g, x, KEY.execute, {}))
+      for (const x of pl.area) if (x.kind === 'D' && has(g, x, KX.engage)) g.trig.push(keyTrig(g, x, KEY.engage, {}))
+      g.trig.push(...g.later)
+      g.later = []
       break
     case 8:
       if (g.mem >= 0) { g.phase = 'main'; f.pc = 6; break }     // memory came back, so the turn goes on
@@ -979,22 +1101,12 @@ function attackStep(g: Game, f: Extract<Frame, { k: 'attack' }>) {
   if (!a && f.pc < 9 && f.pc !== 1 && f.pc !== 2) f.pc = 9   // the counter timing happens even so (11-1-5)
   const foe = opp(a?.owner ?? g.tp)
   switch (f.pc++) {
-    case 0: {
-      log(g, 'attack', a!.owner, { uid: f.a, target: f.t < 0 ? 'player' : f.t })
-      if (!f.free) suspend(g, a!)
-      const ev: Ev = { uid: f.a, target: f.t, owner: a!.owner }
-      fire(g, 'attack', ev, a, a)
-      fire(g, 'anyAttack', ev, a)
-      const kw = stats(g, a!).kw
-      if (kw & KW.raid) g.trig.push(keyTrig(g, a!, KEY.raid, ev))
-      if (kw & KW.alliance) g.trig.push(keyTrig(g, a!, KEY.alliance, ev))
-      break
-    }
     case 1: {       // one [Counter] effect per attack (11-3-2)
       const ev: Ev = { uid: f.a, target: f.t, owner: opp(foe) }
       f.list = []
       for (const x of g.pl[foe].area) collect(g, x, 'counter', ev, a, f.list)
       for (const c of g.pl[foe].hand) if (scr(g, c).blast && blastBases(g, foe, c).length && !f.list.some(t => t.w === 'key' && g.defs[t.c] === g.defs[c])) f.list.push({ c, u: -1, e: KEY.blast, w: 'key', p: foe, ev })
+      for (const c of g.pl[foe].hand) if (scr(g, c).blastDna && blastPairs(g, foe, c).length && !f.list.some(t => t.w === 'key' && g.defs[t.c] === g.defs[c])) f.list.push({ c, u: -1, e: KEY.blastDna, w: 'key', p: foe, ev })
       f.v.o = []
       if (f.list.length) ask(g, f, { key: 'o', kind: 'would', text: 'Counter: use an effect?', opts: f.list.map((_, i) => i), min: 0, p: foe, src: a ? topCard(a) : -1 })
       break
@@ -1005,8 +1117,8 @@ function attackStep(g: Game, f: Extract<Frame, { k: 'attack' }>) {
       break
     case 3: {
       f.v.b = []
-      const kw = stats(g, a!).kw, all = (kw & KW.collision) !== 0
-      if (kw & KW.unblockable) break
+      const { kw, kx } = stats(g, a!), all = (kw & KW.collision) !== 0
+      if (kw & KW.unblockable || kx & -KX.noSwitch) break
       const opts = digimon(g, foe).filter(x => {
         const k = stats(g, x).kw
         return !x.suspended && x.uid !== f.t && (all || k & KW.blocker) && !(k & (KW.noBlock | KW.noSuspend))
@@ -1031,14 +1143,11 @@ function attackStep(g: Game, f: Extract<Frame, { k: 'attack' }>) {
         f.pc = 7
         break
       }
-      f.pc = 9
       const d = perm(g, f.t)
-      if (!d) break
-      if (stats(g, a!).kw & KW.piercing) { f.v.pierce = [d.uid]; f.pc = 6 }
-      fight(g, a!, d)
+      if (d) fight(g, a!, d)
       break
     }
-    case 6: f.pc = perm(g, f.v.pierce[0]) ? 9 : 7; break
+    case 6: f.pc = f.v.pw ? 7 : 9; break         // Piercing counts for any battle won during the attack, but gives one set of checks
     case 7: {
       if (!g.pl[foe].sec.length || f.done >= stats(g, a!).sa) { f.pc = 9; break }
       f.done++
@@ -1049,7 +1158,7 @@ function attackStep(g: Game, f: Extract<Frame, { k: 'attack' }>) {
       g.stack.push({ k: 'check', pc: 0, c, a: a!.uid, p: foe })
       break
     }
-    case 9: if (a) fire(g, 'endAttack', { uid: f.a }, a, a); break
+    case 9: if (a) { fire(g, 'endAttack', { uid: f.a }, a, a); if (f.v.ex) g.trig.push(keyTrig(g, a, KEY.executeEnd, {})) } break
     default:
       for (const pl of g.pl) {
         for (const x of pl.area) if (x.mods.length) x.mods = x.mods.filter(m => m.until !== -1)
@@ -1070,6 +1179,7 @@ export function fight(g: Game, a: Perm, d: Perm) {
   if (va <= vd) { dead.push(a); foes.push(d) }
   if (vd <= va) { dead.push(d); foes.push(a) }
   leave(g, dead, { cause: 'battle', foes })
+  if (va !== vd) { const w = va > vd ? a : d; fire(g, 'won', { uid: w.uid, owner: w.owner }, w) }   // waits until the loser is gone
 }
 
 function checkStep(g: Game, f: Extract<Frame, { k: 'check' }>) {
@@ -1085,6 +1195,7 @@ function checkStep(g: Game, f: Extract<Frame, { k: 'check' }>) {
       const sa = stats(g, a), dp = securityDp(g, f.p, f.c)
       log(g, 'securityBattle', a.owner, { uid: a.uid, card: f.c, dpA: sa.dp, dpB: dp })
       if (sa.dp <= dp && !(sa.kw & KW.jamming)) leave(g, [a], { cause: 'battle' })
+      else if (sa.dp > dp) fire(g, 'won', { uid: a.uid, owner: a.owner }, a)
       break
     }
     case 2: if (removeFrom(g.limbo, f.c)) toTrash(g, f.c); break
@@ -1109,7 +1220,7 @@ function flags(g: Game) {
 function blank(defs: number[], split: number, pl: Game['pl'], seed = 1, log = false): Game {
   const g: Game = {
     rng: seed | 0, turn: 0, tp: 0, first: 0, phase: 'mulligan', mem: 0, defs, split, nextUid: 1, pl,
-    stack: [{ k: 'setup', pc: 0, v: {} }], trig: [], pend: null, limbo: [], neg: false, minus: false, up: [], usedUp: [], trashFx: false, linked: false, inhAura: false, attacked: false, battle: null, may: false,
+    stack: [{ k: 'setup', pc: 0, v: {} }], trig: [], pend: null, limbo: [], neg: false, minus: false, up: [], usedUp: [], trashFx: false, linked: false, inhAura: false, attacked: false, later: [], battle: null, may: false,
     winner: -1, reason: null, log: log ? [] : null,
   }
   flags(g)
@@ -1117,7 +1228,7 @@ function blank(defs: number[], split: number, pl: Game['pl'], seed = 1, log = fa
 }
 
 export function createGame(o: NewGame): Game {
-  const defs: number[] = [], pl = [0, 1].map(() => ({ deck: [], eggs: [], hand: [], sec: [], trash: [], raise: null, area: [], wide: [], secMods: [] })) as unknown as Game['pl']
+  const defs: number[] = [], pl = [0, 1].map(() => ({ deck: [], eggs: [], hand: [], sec: [], trash: [], raise: null, area: [], wide: [], secMods: [], noPlay: [0, 0] })) as unknown as Game['pl']
   let split = 0
   o.decks.forEach((d, s) => {
     for (const [no, n] of Object.entries(d.cards)) {
@@ -1151,7 +1262,7 @@ export function createPosition(o: { players: [Side, Side]; memory?: number; acti
     }
     const p: Player = {
       hand: ids(s.hand), deck: ids(s.deck).reverse(), eggs: ids(s.eggs).reverse(), sec: ids(s.sec).reverse(), trash: ids(s.trash),
-      raise: s.raise ? mk(s.raise) : null, area: (s.area ?? []).map(x => Array.isArray(x) ? mk(x) : mk(x.stack, x.suspended, x.fresh)), wide: [], secMods: [],
+      raise: s.raise ? mk(s.raise) : null, area: (s.area ?? []).map(x => Array.isArray(x) ? mk(x) : mk(x.stack, x.suspended, x.fresh)), wide: [], secMods: [], noPlay: [0, 0],
     }
     if (k === 0) split = defs.length
     return p
@@ -1174,10 +1285,10 @@ function copyFrame(f: Frame): Frame {
 export function clone(g: Game): Game {
   const q: Pending | null = g.pend && { ...g.pend, chosen: g.pend.chosen.slice() }
   return {
-    ...g, pend: q, log: null, stack: g.stack.map(copyFrame), trig: g.trig.slice(), up: g.up.slice(), usedUp: g.usedUp.slice(), limbo: g.limbo.slice(),
+    ...g, pend: q, log: null, stack: g.stack.map(copyFrame), trig: g.trig.slice(), later: g.later.slice(), up: g.up.slice(), usedUp: g.usedUp.slice(), limbo: g.limbo.slice(),
     pl: g.pl.map(x => ({
       deck: x.deck.slice(), eggs: x.eggs.slice(), hand: x.hand.slice(), sec: x.sec.slice(), trash: x.trash.slice(),
-      raise: x.raise && copyPerm(x.raise), area: x.area.map(copyPerm), wide: x.wide.slice(), secMods: x.secMods.slice(),
+      raise: x.raise && copyPerm(x.raise), area: x.area.map(copyPerm), wide: x.wide.slice(), secMods: x.secMods.slice(), noPlay: [x.noPlay[0], x.noPlay[1]],
     })) as Game['pl'],
   }
 }

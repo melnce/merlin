@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { act, createPosition, view } from '../src/index.ts'
-import { digimon, dpOf, stats, topDef } from '../src/core.ts'
+import { def, digimon, dpOf, stats, topDef } from '../src/core.ts'
+import { whyNot } from '../src/compile.ts'
 import type { Side } from '../src/core.ts'
 import type { Game, Seat } from '../src/types.ts'
 
@@ -292,4 +293,76 @@ test('DNA digivolution stacks two Digimon into a new one that is unsuspended and
   eq(field(g, 0), 'BT18-041'); eq(digimon(g, 0)[0].stack.length, 4); eq(mem(g, 0), 5)
   while (g.pend!.kind !== 'main') go(g, /./)
   go(g, 'MetalEtemon attacks the player')
+})
+
+// ---------- decks of the BT27 format ----------
+// ST1-16 Gaia Force deletes a Digimon. EX8-055 Pyramidimon (Fragment 3), AD1-011 Paildramon (Partition), EX13-013 WarGrowlmon (Engage)
+const shot = { hand: ['ST1-16'], area: [['ST1-02']] }
+
+test('Fragment: trashing three digivolution cards keeps the Digimon, two are not enough', () => {
+  const g = go(pos(shot, { area: [['ST1-02', 'ST1-03', 'ST1-04', 'EX8-055']] }), 'Use Gaia Force', /Pyramidimon/)
+  eq(field(g, 1), 'EX8-055'); eq(g.pl[1].trash.length, 3)
+  eq(field(go(pos(shot, { area: [['ST1-02', 'ST1-03', 'EX8-055']] }), 'Use Gaia Force'), 1), '')
+})
+test('Partition plays both named cards when an effect removes the Digimon, not when it loses a battle', () => {
+  const g = go(pos(shot, { area: [['ST2-02', 'ST2-05', 'ST4-07', 'AD1-011']] }), 'Use Gaia Force', /Paildramon/)
+  eq(field(g, 1), 'ST2-05,ST4-07'); eq(g.pl[1].trash.length, 2)
+  eq(field(go(pos({ area: [['ST1-10']] }, { area: [{ stack: ['ST2-02', 'ST2-05', 'ST4-07', 'AD1-011'], suspended: true }] }), /attacks Paildramon/), 1), '')
+})
+test('Engage: one attack at the end of your turn, if the Digimon can suspend', () => {
+  const sec = ['ST1-02', 'ST1-02', 'ST1-02'], g = go(pos({ area: [['EX13-013']] }, { sec }), 'End the turn', 'Attack the player')
+  eq(g.pl[1].sec.length, 2); eq(g.tp, 1); eq(g.pend!.kind, 'main')
+  eq(go(pos({ area: [{ stack: ['EX13-013'], suspended: true }] }, { sec }), 'End the turn').pl[1].sec.length, 3)
+})
+test('Succession lends the effects of the named card underneath', () => {
+  const kw = (...stack: string[]) => view(pos({ area: [stack] }), 0).players[0].area[0].keywords
+  assert.ok(['Succession', 'Raid', 'Alliance', 'Engage'].every(k => kw('BT26-033', 'BT26-103').includes(k)))
+  assert.ok(!kw('ST1-10', 'BT26-103').includes('Raid'))
+})
+test('Blast DNA Digivolve uses one named Digimon and one named card from the hand', () => {
+  const at = (card: string) => go(pos({ area: [['ST1-05']] }, { sec: ['ST1-02', 'ST1-02'], hand: ['BT20-045', card], area: [['EX13-024']] }), /attacks the player/)
+  const g = go(at('EX13-044'), /Examon/, 'Breakdramon')
+  eq(field(g, 1), 'BT20-045'); eq(g.pl[1].area[0].stack.length, 3); eq(field(g, 0), ''); eq(g.pl[1].sec.length, 2)
+  eq(at('ST4-13').pend!.kind, 'block')
+})
+test('BT27-103 is not affected by the opponent\'s effects while it attacks, but it is at other times', () => {
+  const foe = { sec: ['ST1-16', 'ST1-02', 'ST1-02'], area: [['ST1-05']] }
+  eq(field(go(pos({ area: [['BT27-103']] }, foe), /attacks the player/, 'Skip'), 0), 'BT27-103')
+  eq(field(go(pos(shot, { area: [['BT27-103']] }), 'Use Gaia Force'), 1), '')
+})
+test('BT27-087 plays a Digimon into the empty breeding area', () => {
+  const g = go(pos({ hand: ['BT27-087', 'BT27-008'] }), 'Play Yuji Musya', /breeding area/, 'Ryudamon')
+  eq(topDef(g, g.pl[0].raise!).no, 'BT27-008'); eq(field(g, 0), ''); eq(mem(g, 0), 1)
+})
+test('the Option side of BT26-033 costs 1 more for each security card', () => {
+  const cost = (n: number) => view(pos({ hand: ['BT26-033'], sec: DECK.slice(0, n), area: [['BT25-033']] }), 0).moves.find(m => m.type === 'option')?.cost
+  eq(cost(3)! - cost(0)!, 3)
+})
+test('EX13-049 puts the other revealed cards on top of the deck in the chosen order', () => {
+  const g = go(pos({ hand: ['EX13-049'], deck: ['ST1-02', 'ST1-03', 'ST1-04', 'ST1-05'] }), 'Play Dorumon', 'On top of the deck', 'Dracomon', 'Biyomon')
+  eq(g.pend!.kind, 'main')
+  assert.deepEqual(g.pl[0].deck.slice().reverse().map(c => def(g, c).no), ['ST1-04', 'ST1-02', 'ST1-03', 'ST1-05'])
+})
+test('an attack made by an effect waits until that effect and the other triggers are done', () => {
+  const g = go(pos({ area: [['EX13-013']] }, { sec: ['ST1-02'], area: [['ST1-02']] }), /attacks the player/)
+  eq(field(g, 1), ''); eq(g.pl[1].sec.length, 0)
+})
+test('requirements the effect data left out are there', () => {
+  const at = (me: Side) => view(pos(me), 0).moves.filter(m => m.card !== undefined).map(m => [m.type, m.cost].join(' '))
+  assert.ok(at({ hand: ['BT26-014'], trash: ['BT26-013'], area: [['BT26-013']] }).includes('digivolve 3'))
+  assert.ok(at({ hand: ['BT26-014'], trash: ['BT26-013'] }).includes('play 5'))
+  assert.ok(at({ hand: ['BT20-060'], area: [['EX13-060'], ['BT27-015']] }).includes('dna 0'))
+  eq(whyNot('ST19-12'), 'the data leaves out token')
+})
+test('the winning line of a regional final: LadyDevimon uses Fly Bullet from the trash, becomes BeelStarmon and uses a second Option', () => {
+  const g = go(pos({ hand: ['BT25-083', 'EX7-071'], trash: ['BT25-085'], area: [['EX7-071', 'BT21-071']] }, { area: [['ST1-05'], ['ST1-04'], ['ST1-10']] }),
+    /^Digivolve.*LadyDevimon/, /effect 2$/, 'Hurricane Screw Shot', 'BeelStarmon')
+  eq(field(g, 1), 'ST1-05,ST1-04'); eq(mem(g, 0), -1)          // the memory for the trashed Option waits until Fly Bullet is done
+  go(g, 'Skip', 'LadyDevimon', /^Hurricane/)
+  eq(field(g, 0), 'BT25-085'); eq(mem(g, 0), 0)
+  go(g, /effect 1$/, 'Hurricane Screw Shot'); eq(field(g, 1), '')
+})
+test('a [Main] effect is only offered when its condition holds', () => {
+  const at = (n: number) => texts(pos({ area: [['BT19-088'], ['ST6-02']], trash: Array(n).fill('ST6-02') })).some(t => /effect/.test(t))
+  assert.ok(at(20)); assert.ok(!at(19))
 })
