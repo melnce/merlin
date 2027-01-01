@@ -15,6 +15,7 @@ const whole = no => `<img class="full" src="${full(no)}" alt="${esc(CARDS[no].na
 const rules = s => esc(s).replace(/\s*(＜.*?＞)/g, ' <span class="k w">$1</span>').replace(/[＜＞]/g, '').replace(/\[([^\]]+)\]/g, '<span class="k">$1</span>').replace(/\n+/g, '<br>');
 
 let game, v, speed = 1, peekField = false, launch = {}, sel = null, busy = false, skip = false, peek = null, sample, held = false;
+let pendingMainBanner = false, mainBannerTimer = 0;
 
 const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) || d; } catch { return d; } }, set: (k, x) => { try { localStorage.setItem('digi.' + k, x); } catch { /* private mode */ } } };
 
@@ -30,6 +31,60 @@ const onBoard = m => !DIRECT.includes(m.type) ? null : m.target !== undefined ? 
 const direct = k => busy ? undefined : v.moves.find(m => onBoard(m) === k);
 const asking = () => !busy && v.prompt && !['main', 'breeding', 'mulligan'].includes(v.prompt.kind) && v.moves.length > 0;
 const selMoves = () => sel && !busy ? mine(sel) : [];
+// Interactive breeding step: hatch or move out is available (auto-skip-only turns stay out of this).
+const breedingStep = () => !busy && v && v.active === v.me && v.phase === 'breeding' && v.moves.some(m => m.type === 'hatch' || m.type === 'moveOut');
+function breedHintText() {
+  const b = v.players[v.me].breeding, go = v.moves.find(m => m.type === 'hatch' || m.type === 'moveOut');
+  if (go?.type === 'moveOut' && b) return `Move ${C(b.top).name} to the battle area, or skip and keep raising it here.`;
+  if (go?.type === 'hatch') return 'Hatch a Digi-Egg, or skip the breeding phase.';
+  return '';
+}
+function clearPhaseBanner() { clearTimeout(mainBannerTimer); $('turnBar')?.remove(); }
+function clearBreedingStep() {
+  $('board')?.classList.remove('breeding-step');
+  const h = $('breedHint'); if (h) { h.hidden = true; h.textContent = ''; }
+}
+function placeBreedHint() {
+  const h = $('breedHint'), board = $('board'), mid = $('mid'), dv = document.querySelector('#half0 .dv'), acts = $('acts');
+  if (!h || h.hidden || !board || !mid) return;
+  const b = board.getBoundingClientRect(), m = mid.getBoundingClientRect(), d = dv?.getBoundingClientRect(), a = acts?.getBoundingClientRect();
+  h.style.width = '';
+  h.style.maxWidth = Math.min(420, b.width - 24) + 'px';
+  // Prefer just below the memory strip; slide up if that would cover the Digivice.
+  let top = m.bottom - b.top + 8;
+  const hh = h.offsetHeight || 56;
+  if (d && top + hh > d.top - b.top - 6) top = Math.max(8, d.top - b.top - hh - 8);
+  h.style.top = top + 'px';
+  h.style.bottom = 'auto';
+  // Keep clear of the Skip phase button on narrow layouts.
+  if (a && b.width <= 640) {
+    const room = Math.max(160, a.left - b.left - 16);
+    h.style.left = '10px';
+    h.style.translate = '0 0';
+    h.style.width = Math.min(280, room) + 'px';
+  } else {
+    h.style.left = '50%';
+    h.style.translate = '-50% 0';
+  }
+}
+function applyBreedingStep() {
+  $('board').classList.add('breeding-step');
+  const h = $('breedHint'); h.hidden = false; h.textContent = breedHintText();
+  placeBreedHint();
+  requestAnimationFrame(placeBreedHint);
+}
+async function breedBanner() {
+  clearPhaseBanner();
+  $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(v.me)}"><span>Breeding phase</span></div>`);
+  await wait(750);
+  $('turnBar')?.remove();
+}
+function flashMainBanner() {
+  clearPhaseBanner();
+  $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(v.me)}"><span>Main phase</span></div>`);
+  const bar = $('turnBar');
+  mainBannerTimer = setTimeout(() => { if ($('turnBar') === bar) bar.remove(); }, (calm ? 750 * .7 : 750) / speed);
+}
 
 // ---------- drawing ----------
 const EGG = '<svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d2b1c" d="M5 1h4v1h1v2h1v2h1v4h-1v2h-1v1H4v-1H3v-2H2V6h1V4h1V2h1z"/><path fill="#b9cc8f" d="M5 2h4v2h1v2h1v1H9v1H7V7H5v1H3V6h1V4h1zM3 10h2V9h2v1h2V9h2v1h-1v2H4v-2z"/></svg>';
@@ -86,7 +141,7 @@ function gauge(hot) {
 const PHASE = { mulligan: 'Opening hand', unsuspend: 'Unsuspend', draw: 'Draw', breeding: 'Breeding phase', main: 'Main phase', end: 'End of turn', over: 'Game over' };
 function status(to) {
   const you = v.active === v.me;
-  const hint = busy ? '' : to !== undefined ? (to < 0 ? `Ends your turn, bot gets ${-to}` : `Leaves you ${to} memory`) : v.phase === 'mulligan' ? 'You can redraw it once.' : you && v.phase === 'breeding' ? 'Breeding: use the Digivice, or skip.' : asking() ? 'Your choice' : sel && selMoves().length ? 'Choose a yellow target.' : you && v.phase === 'main' ? 'Swipe or tap a yellow card.' : '';
+  const hint = busy ? '' : to !== undefined ? (to < 0 ? `Ends your turn, bot gets ${-to}` : `Leaves you ${to} memory`) : v.phase === 'mulligan' ? 'You can redraw it once.' : breedingStep() ? '' : asking() ? 'Your choice' : sel && selMoves().length ? 'Choose a yellow target.' : you && v.phase === 'main' ? 'Swipe or tap a yellow card.' : '';
   $('status').innerHTML = `${v.phase === 'mulligan' ? 'Opening hand' : you ? 'Your turn' : "Bot's turn"}<small class="${to < 0 ? 'warn' : ''}">${esc(hint || PHASE[v.phase])}</small>`;
 }
 function draw(flip = false) {
@@ -99,7 +154,15 @@ function draw(flip = false) {
   $('half0').classList.toggle('idle', v.active !== v.me); $('half1').classList.toggle('idle', v.active === v.me);
   gauge(); detail(); ask();
   const loose = busy || asking() ? [] : v.moves.filter(m => key(m) === null && m.type !== 'hatch');
-  $('acts').innerHTML = loose.map(m => `<button data-m="${esc(m.id)}" class="${['pass', 'skip', 'mulligan'].includes(m.type) ? 'quiet' : ''}">${esc({ skip: 'Skip', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text)}</button>`).join('');
+  const breed = breedingStep();
+  $('acts').innerHTML = loose.map(m => {
+    const litSkip = m.type === 'skip' && breed;
+    const quiet = !litSkip && ['pass', 'skip', 'mulligan'].includes(m.type);
+    const label = { skip: litSkip ? 'Skip phase' : 'Skip', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text;
+    return `<button data-m="${esc(m.id)}" class="${quiet ? 'quiet' : ''}">${esc(label)}</button>`;
+  }).join('');
+  if (breed) applyBreedingStep();
+  else if (v.phase !== 'breeding' || v.active !== v.me) clearBreedingStep();
   $('undo').disabled = busy || !game.canUndo?.();
   if (flip && !calm) document.querySelectorAll('[data-fl]').forEach(e => {
     const b = e.getBoundingClientRect(), half = e.closest('#half1') ? 'half1' : 'half0';
@@ -287,11 +350,15 @@ function act(id) {
     box.innerHTML = `<div class="q"><h2>This may end your turn</h2><p>${esc(m.text)} for ${m.cost}. The bot gets ${-m.memoryAfter} memory.</p><div class="btns"><button class="mv" data-m="${esc(id)}">Confirm</button><button class="mv quiet" data-cancel>Cancel</button><button class="mv quiet" data-nowarn="${esc(id)}">Confirm, stop asking</button></div></div>`;
     return gauge(m);
   }
+  if (breedingStep() && ['skip', 'hatch', 'moveOut'].includes(m.type)) {
+    clearBreedingStep();          // light returns at once
+    pendingMainBanner = true;
+  }
   asked = null; peekField = false; return run(game.act(id));
 }
 async function run(steps) {
   const now = game;
-  busy = true; skip = false; sel = peek = null; $('side').className = ''; $('arrow').innerHTML = ''; draw();
+  busy = true; skip = false; sel = peek = null; $('side').className = ''; $('arrow').innerHTML = ''; clearBreedingStep(); draw();
   for await (const s of steps) {
     if (now !== game) return;
     learn();
@@ -308,8 +375,18 @@ async function run(steps) {
     skip = false;
   }
   busy = false;
-  if (v.moves.length === 1 && v.moves[0].type === 'skip') return act(v.moves[0].id);   // nothing to breed: straight to the main phase
+  if (v.moves.length === 1 && v.moves[0].type === 'skip') { pendingMainBanner = false; return act(v.moves[0].id); }   // nothing to breed: straight to the main phase
   if (innerWidth > 1080) { const me = v.players[v.me], first = me.area[0]; peek = first ? 'p' + first.uid : me.hand?.length ? 'c' + me.hand[0].id : null; }
+  if (v.winner !== null) { clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false; }
+  else if (pendingMainBanner && v.phase === 'main' && v.active === v.me) { pendingMainBanner = false; flashMainBanner(); }
+  else pendingMainBanner = false;
+  // Undo never goes through run(), so a breeding banner here is always a fresh step.
+  if (breedingStep()) {
+    busy = true; draw();
+    await breedBanner();
+    if (now !== game) return;
+    busy = false;
+  }
   draw();
   if (v.winner !== null) sound(v.winner === v.me ? 'win' : 'lose');
   if (v.winner !== null) stage(`<img class="win" src="${artOf(game.faces[v.winner])}" alt=""><p class="big">${v.winner === v.me ? 'You win' : 'The bot wins'}</p><button class="mv" style="width:auto" id="again">Play again</button><button class="mv quiet" style="width:auto" id="decks2">Change decks</button>`);
@@ -394,13 +471,21 @@ document.addEventListener('pointerover', e => {
   if (k && k !== peek && find(k) && innerWidth > 1080) { peek = k; detail(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && v && !busy) { sel = null; $('side').className = ''; draw(); } });
-$('undo').onclick = () => { game.undo(); $('arrow').innerHTML = ''; sel = null; v = game.view(); stage(''); draw(true); $('log').insertAdjacentHTML('beforeend', '<li>You take the last move back.</li>'); };
+addEventListener('resize', () => { if ($('board')?.classList.contains('breeding-step')) placeBreedHint(); });
+$('undo').onclick = () => {
+  game.undo(); $('arrow').innerHTML = ''; sel = null; v = game.view(); stage('');
+  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false;
+  draw(true);
+  if (breedingStep()) applyBreedingStep();   // dim again, no banner (Undo skips run())
+  $('log').insertAdjacentHTML('beforeend', '<li>You take the last move back.</li>');
+};
 $('logBtn').onclick = () => { const s = $('side'), on = s.classList.contains('log'); sel = null; s.className = on ? '' : 'open log'; $('logBox').scrollTop = 1e6; };
 $('undo').title = 'Take back your last move';
 let last;
 async function load(how) {
   last = how; busy = true; skip = true;
   const g = game = match(how);
+  clearPhaseBanner(); clearBreedingStep(); pendingMainBanner = false;
   $('ask').hidden = true; $('side').className = ''; $('arrow').innerHTML = '';
   const bar = x => stage(`<p>Loading cards</p><progress max="1" value="${x}"></progress>`); bar(0);
   try { await loadPacks(g.packs, g.cards, x => g === game && bar(x)); } catch (e) { console.warn('pictures', e); }

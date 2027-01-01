@@ -207,6 +207,13 @@ progress{width:220px;accent-color:var(--go)}
 #ask.away{width:auto;background:none;box-shadow:none;grid-template-columns:auto;padding:0}
 #ask .opts span{position:relative;width:78px}#ask .off{filter:grayscale(1) brightness(.6)}#ask .had b{position:absolute;inset:0;display:grid;place-items:center;font:800 2.6rem/1 var(--cond);color:#fff;background:#11141c99;border-radius:6px}
 #turnBar{position:absolute;z-index:6;left:0;right:0;top:50%;translate:0 -50%;padding:.2em;text-align:center;font:800 clamp(2.4rem,6vw,4.4rem)/1 var(--cond);background:linear-gradient(90deg,#0a0e1800,var(--f2) 18% 82%,#0a0e1800);color:#fff;text-shadow:0 4px 14px #000a;pointer-events:none;animation:sweep calc(.95s/var(--sp)) both}#turnBar span{display:inline-block;transform:skewX(-10deg)}
+/* Breeding step: dim the table except the Digivice, Skip phase, and the hint line */
+#board.breeding-step .half.opp,#board.breeding-step .half.me > :not(.dv),#board.breeding-step #hand,#board.breeding-step #track,#board.breeding-step #world{filter:brightness(.38) saturate(.55);transition:filter .2s}
+#board.breeding-step .half.me .area.target,#board.breeding-step .half.me .area.aimed{filter:none}
+#board.breeding-step .half.me .dv{position:relative;z-index:4;filter:none}
+#board.breeding-step #acts{position:relative;z-index:4}
+#board.breeding-step #hand .hc.can{box-shadow:0 0 0 1.5px #080b14,0 8px 16px #000a}
+#breedHint{position:absolute;z-index:5;left:50%;top:42%;translate:-50% 0;width:min(420px,calc(100% - 48px));max-width:calc(100% - 24px);padding:10px 14px;border-radius:10px;background:linear-gradient(#1a2440f5,#0d1322f8);box-shadow:inset 0 1px #ffffff50,0 0 0 1.5px #7f92bb,0 10px 28px #000c;color:#fff;font:600 1rem/1.35 Saira,sans-serif;text-align:center;pointer-events:none}#breedHint[hidden]{display:none}
 .bit{position:absolute;z-index:6;pointer-events:none}
 .ghost{position:fixed;z-index:20;pointer-events:none;rotate:3deg;opacity:.93}
 @keyframes sheen{0%,55%{background-position:130% 0}100%{background-position:-60% 0}}
@@ -229,8 +236,10 @@ progress{width:220px;accent-color:var(--go)}
   #side.open{display:flex}#side.open.log #detail{display:none}#side:not(.log) #logBox{display:none}#detail{max-height:none;padding-top:14px}
   #x{display:block;position:absolute;right:10px;top:10px;width:44px;height:44px;z-index:1;font-size:1.2rem}#detail h2{padding-right:50px}
   #mid{grid-template-columns:122px minmax(0,1fr) auto;gap:10px}#track i{font-size:.95rem}#status{font-size:1.25rem}
+  #breedHint{font-size:.92rem;padding:8px 12px}
 }
 @media(max-width:640px){
+  #breedHint{font-size:.86rem;padding:7px 10px}
   #ask .opts span{width:60px}#fxs{top:44px;right:8px}
   #ask{grid-template-columns:64px minmax(0,1fr);gap:10px;padding:10px}#ask .src{width:64px}#ask .fx{display:none}#ask .opts button{width:60px}
   :root{--fh:clamp(70px,12.8vh,112px);--hh:clamp(104px,17.5vh,150px);--strip:18px}
