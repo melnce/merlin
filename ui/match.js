@@ -4,6 +4,7 @@ import { CARDS } from './cards.js';
 export { DECKS };
 // The Digimon that stands for each deck.
 export const COVER = { ST1: 'ST1-11', ST2: 'ST2-11', ST3: 'ST3-11', ST4: 'ST4-13', ST5: 'ST5-13', ST6: 'ST6-12', ST7: 'ST7-09', ST8: 'ST8-10', BEELSTAR: 'BT25-085', EXAMON: 'EX13-045', ALPHAMON: 'EX13-060', JUPITER: 'BT24-101', BRAVES: 'EX12-076' };
+for (const d in DECKS) COVER[d] ??= Object.keys(DECKS[d].cards).sort((a, b) => (CARDS[b].level || 0) - (CARDS[a].level || 0))[0];      // a new deck shows its highest level until it gets one here
 const many = (...xs) => xs.flatMap(([no, n]) => Array(n).fill(no));
 const redDeck = many(['ST1-04', 1], ['ST1-02', 3], ['ST1-08', 3], ['ST1-03', 2], ['ST1-06', 3], ['ST1-09', 2], ['ST1-12', 2], ['ST1-14', 3], ['ST1-13', 2], ['ST1-05', 2], ['ST1-10', 1]);
 const blueDeck = many(['ST2-04', 2], ['ST2-02', 3], ['ST2-09', 3], ['ST2-03', 2], ['ST2-07', 3], ['ST2-08', 2], ['ST2-14', 3], ['ST2-13', 2], ['ST2-05', 2], ['ST2-10', 1]);

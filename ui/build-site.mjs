@@ -56,6 +56,7 @@ async function picture(n) {
   missing.push(n);
 }
 await Promise.all(Array.from({ length: 6 }, async () => { for (let n; (n = queue.shift());) { const p = await picture(n); if (p) pics[n] = p; } }));
-packs.COVERS = cover;
+for (const d in DECKS) cover.push(Object.keys(DECKS[d].cards).sort((a, b) => (cards[b].level || 0) - (cards[a].level || 0))[0]);
+packs.COVERS = [...new Set(cover)];
 for (const k in packs) await writeFile(join(out, 'pics', k + '.json'), JSON.stringify(Object.fromEntries(packs[k].filter(n => pics[n]).map(n => [n, pics[n]]))));
 console.log(`${need.length} cards, pictures per source: ${from.join(', ')}, without picture: ${missing.join(' ') || 'none'}`);
