@@ -5,7 +5,7 @@ import { KW, KX } from './types.ts'
 import type { CardDef, Ev, Game, LeaveTo, Mod, On, PartSpec, Perm, Seat, Where } from './types.ts'
 import {
   AGAIN, activate, assemblies, CARD_LIST, canUse, link, linkCost, overflow, permOrRaise, trashLink, FILTERS, STOP, addMod, ask, attackOf, attackTargets, canAttack, def, deDigivolve, digivolve, dnaDigivolve, dnaPairs, fight, dpOf, draw, enter, evoCost, fire, has, hatch,
-  leave, leaving, log, memory, mill, nextTurnOf, opp, ownerOf, perm, pickMaterial, playCost, popSec, recover, removeFrom, save, scriptOf, setCompiler, shuffle, startAttack, stats, suspend, toHand, toTrash,
+  leave, leaving, log, memory, mill, nextTurnOf, opp, ownerOf, perm, pickMaterial, playCost, popSec, recover, removeFrom, fromTrash, save, scriptOf, setCompiler, shuffle, startAttack, stats, suspend, toHand, toTrash,
   topCard, topDef, trashSecurity, trashUnderCard, unsuspend, unuse,
   canPlay, enterRaise, KEY, ofDigimon, switchAttack, usableEffects, useCost,
 } from './core.ts'
@@ -86,7 +86,7 @@ function take(g: Game, c: number): boolean {
 /** The same, and says from where. 'under' = it was a digivolution card or a link card. */
 function takeFrom(g: Game, c: number): '' | 'under' | 'other' {
   const pl = g.pl[ownerOf(g, c)]
-  if (removeFrom(pl.hand, c) || removeFrom(pl.trash, c) || removeFrom(g.limbo, c)) return 'other'
+  if (removeFrom(pl.hand, c) || fromTrash(g, c) || removeFrom(g.limbo, c)) return 'other'
   for (const q of g.pl) for (const p of q.area) if (removeFrom(p.links, c) || (topCard(p) !== c && removeFrom(p.stack, c))) { log(g, 'trashUnder', p.owner, { uid: p.uid, card: c, moved: true }); return 'under' }
   removeFrom(g.up, c)
   return removeFrom(pl.sec, c) || removeFrom(pl.deck, c) ? 'other' : ''
@@ -134,7 +134,13 @@ class Builder {
   add(s: Step) { this.steps.push(s) }
   jump(l: Label, when: Cond) { this.add((g, f) => { if (when(g, f, f.v)) f.pc = l.pc }) }
   /** Like jump, for a cost that can't be paid. */
-  lacks(l: Label, when: Cond) { if (this.wantPre && !this.n) { const p = this.pre; this.pre = (g, x, v) => !when(g, x, v) && (!p || p(g, x, v)) } this.jump(l, when) }
+  lacks(l: Label, when: Cond) {
+    this.needs?.push(when)
+    if (this.wantPre && !this.n) { const p = this.pre; this.pre = (g, x, v) => !when(g, x, v) && (!p || p(g, x, v)) }
+    this.jump(l, when)
+  }
+  private needs: Cond[] | undefined
+
   mark(l: Label) { l.pc = this.steps.length }
   cond(c: Ir): Cond { return condition(c, this.binds) }
   finish(): Step[] {
@@ -251,6 +257,17 @@ class Builder {
 
   // ----- costs -----
 
+  /** "By A and B": all or nothing. Nothing is paid unless everything can be, and only the first part can be declined (Q6434). */
+  costs(costs: Ir[], l: Label, forced = false) {
+    const all = costs.flatMap(c => c.kind === 'compound' ? c.costs as Ir[] : [c])
+    if (all.length < 2 || this.needs) { for (const c of all) this.cost(c, l, forced); return }
+    const needs: Cond[] = [], short: Cond = (g, x, v) => needs.some(n => n(g, x, v))
+    this.lacks(l, short)
+    this.needs = needs
+    all.forEach((c, i) => this.cost(c, l, forced || i > 0))
+    this.needs = undefined
+  }
+
   /** Adds a cost. Jumps to `l` if it can't be paid or is declined. */
   cost(c: Ir, l: Label, forced = false) {
     const t: Ir = c.target ?? {}
@@ -287,7 +304,7 @@ class Builder {
       return choose((g, x, v) => pool(g, x, v).length, min0 => this.cards(t, zones, verb, { min0 }))
     }
     switch (c.kind) {
-      case 'compound': for (const k of c.costs as Ir[]) this.cost(k, l, forced); return
+      case 'compound': this.costs([c], l, forced); return
       case 'suspend': { const s = choosePerms('Suspend', (g, p) => !p.suspended && !has(g, p, KW.noSuspend)); this.add((g, f) => { for (const u of f.v[s]) suspend(g, perm(g, u)!) }); track(s); return }
       case 'unsuspend': { const s = choosePerms('Unsuspend', (_, p) => p.suspended); this.add((g, f) => { for (const u of f.v[s]) unsuspend(g, perm(g, u)!) }); return }
       case 'deleteOwn': {
@@ -450,7 +467,7 @@ class Builder {
     if (a.condition) { const c = this.cond(a.condition); this[this.single ? 'lacks' : 'jump'](skip, (g, x, v) => !c(g, x, v)) }
     this.add((_, f) => { f.v.acted = [0] })
     const costs: Ir[] = [a.cost, a.additionalCost, ...(a.additionalCosts ?? [])].filter(Boolean)
-    for (const c of costs) this.cost(c, decline)
+    this.costs(costs, decline)
     if (costs.length && a.payCostBeforeOptional === true && a.optional) no('optional after the cost')
     const { condition: _c, cost: _k, additionalCost: _1, additionalCosts: _2, abortOnDecline: _a, optional: _o, payCostBeforeOptional: _p, allowCostWithoutTarget: _w, preserveOncePerTurnOnDecline: _q, ...body } = a
     // "By ..., you may ...": after the cost the player can still say no to the rest.
@@ -1285,14 +1302,14 @@ function replacement(s: Script, e: Ir, a: Ir, turn: (g: Game, p: Seat) => boolea
   if (e.delay) delayed(b)
   // Choosing it in the "prevent?" question already says yes.
   const costs: Ir[] = [e.cost, a.cost, ...(a.additionalCosts ?? [])].filter(Boolean)
-  for (const k of costs) b.cost(k, b.end, true)
+  b.costs(costs, b.end, true)
   if (a.actions) b.actions(a.actions)
   if (a.mode === 'prevent') b.body({ kind: 'Prevent' }, { min0: false, decline: b.end, skip: b.end })
   else if (!a.actions?.length) no('would: nothing to do')
   const eff: Eff = {
     on: 'would', once: once(e), cond: e.delay ? both(c, armed) : c,
     when: (g, x, subj) => turn(g, x.p) && !!subj && (a.event !== 'wouldBeDeleted' || x.ev.target === 1) && cause(x) && matches(g, p, subj, x) && (!costs.length || payable(g, x, costs)),
-    steps: b.finish(),
+    steps: b.finish(), saves: a.mode !== undefined || JSON.stringify(a.actions ?? '').includes('"Prevent"'),
   }
   home(s, e).push(eff)
 }

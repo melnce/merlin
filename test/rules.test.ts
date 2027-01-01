@@ -366,3 +366,42 @@ test('a [Main] effect is only offered when its condition holds', () => {
   const at = (n: number) => texts(pos({ area: [['BT19-088'], ['ST6-02']], trash: Array(n).fill('ST6-02') })).some(t => /effect/.test(t))
   assert.ok(at(20)); assert.ok(!at(19))
 })
+
+// Official rulings about the cards of the five tournament decks
+test('the breeding area counts for colour requirements and <Use Req.> (Q4066)', () => {
+  const at = (raise: string, hand: string) => texts(pos({ raise: [raise], hand: [hand] })).some(t => /^Use/.test(t))
+  assert.ok(at('ST1-03', 'ST1-13')); assert.ok(at('ST1-03', 'LM-034')); assert.ok(!at('ST1-03', 'ST2-13'))
+  assert.ok(at('EX12-009', 'EX12-070')); assert.ok(!at('ST1-03', 'EX12-070'))
+})
+test('a waiting effect of a card that has left the trash is lost (Q6396)', () => {
+  const g = go(pos({ hand: ['BT25-083'], area: [['EX7-071', 'BT21-071']] }, { area: [['ST1-05'], ['ST1-04']] }), /^Digivolve/, /effect 2$/, 'Hurricane Screw Shot', 'Hurricane Screw Shot')
+  eq(mem(g, 0), -1)
+})
+test('"by A and B" can only be chosen when both are possible, and not half of it (Q6434)', () => {
+  const at = (...hand: string[]) => pos({ area: [['BT25-092'], ['BT25-082']], hand })
+  const asuna = /effect of Asuna/
+  assert.ok(!texts(at('BT25-083')).some(t => asuna.test(t)))
+  const g = go(at('BT25-083', 'EX7-071', 'EX7-071', 'ST1-16'), asuna, 'Yes')
+  assert.deepEqual(texts(g).sort(), ['Gaia Force', 'Hurricane Screw Shot', 'Hurricane Screw Shot'])
+})
+test('an "if" counts when the effect activates: Kunlun can wait for the Digimon that Execute brings (Q7190)', () => {
+  const g = go(pos({ area: [['EX12-009'], ['EX12-004', 'EX12-046'], ['BT26-104']], hand: ['EX12-074', 'EX12-047', 'EX12-070'] }, { sec: DECK.slice(0, 4) }),
+    /^Use Genshi/, 'Skip', 'End the turn', 'Attack the player', 'Amaterasumon')
+  eq(g.pend!.text, 'Suspend this card?'); eq(g.pl[1].sec.length, 4)
+})
+test('<Decode> can still be used after <Evade> kept the Digimon in play (Q6789)', () => {
+  const g = go(pos(shot, { area: [['EX12-026', 'EX12-036']] }), 'Use Gaia Force', /Evade$/, /effect$/, 'Shellmon')
+  eq(field(g, 1), 'EX12-036,EX12-026')
+})
+test('a Digimon that came back to hand with its own [On Deletion] effect finishes the effect (Q6969)', () => {
+  const g = go(pos(shot, { hand: ['EX12-009'], area: [['BT26-014']] }), 'Use Gaia Force', 'Darumamon', 'Wankomon')
+  eq(field(g, 1), 'EX12-009'); eq(g.pl[1].hand.length, 1)
+})
+test('a [Security] effect comes first, so Examon can trash the Memory Boost that was just placed (Q5315)', () => {
+  const g = go(pos({ area: [['BT23-047']] }, { sec: ['P-035', 'ST1-02', 'ST1-02'] }), /attacks the player/)
+  eq(g.pl[1].area.length, 0); eq(g.pl[1].trash.length, 2); eq(g.pl[1].sec.length, 1)
+})
+test('only one [Counter] effect per attack (Q7187)', () => {
+  const g = go(pos({ area: [['BT20-060']] }, { sec: DECK.slice(0, 5), area: [['BT26-103'], ['EX7-071', 'BT25-085']] }), /attacks the player/, /Wrath Mode's effect/)
+  assert.ok(g.pend!.kind !== 'would')
+})

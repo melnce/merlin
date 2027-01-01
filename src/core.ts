@@ -16,9 +16,10 @@ export interface Eff {
   once?: number                             // times per turn
   /** Checked once, when the event happens. s = the permanent the event is about. */
   when?: (g: Game, x: Ctx, s?: Perm) => boolean
-  /** Must hold when it triggers and when it resolves. */
+  /** "If ...": must hold when it activates. */
   cond?: (g: Game, x: Ctx) => boolean
   steps: Step[]
+  saves?: boolean                           // it only keeps something from leaving
   always?: boolean                          // works wherever its card is by then
   share?: number                            // effects with the same number share their once per turn
 }
@@ -209,7 +210,7 @@ const KEYS: Eff[] = [
       addMod(g, me, 'dp', dpOf(g, t), -1); addMod(g, me, 'sa', 1, -1); suspend(g, t)
     },
   ] },
-  { on: 'deletion', steps: [(g, f) => { if (canPlay(g, f.p, f.c) && removeFrom(g.pl[ownerOf(g, f.c)].trash, f.c)) enter(g, f.c, 0, f.p) }] },
+  { on: 'deletion', steps: [(g, f) => { if (canPlay(g, f.p, f.c) && fromTrash(g, f.c)) enter(g, f.c, 0, f.p) }] },
   { steps: [
     (g, f) => ask(g, f, { key: 't', kind: 'perm', text: 'Vortex: attack a Digimon?', min: 0,
       opts: perm(g, f.u) && !perm(g, f.u)!.suspended && !(stats(g, perm(g, f.u)!).kw & (KW.noAttack | KW.noSuspend)) ? attackTargets(g, perm(g, f.u)!).filter(t => t >= 0) : [] }),
@@ -241,7 +242,7 @@ const KEYS: Eff[] = [
   ] },
   { on: 'deletion', steps: [
     (g, f) => ask(g, f, { key: 't', kind: 'choice', text: 'Ascension: put this card on top of your security?', opts: [1, 0] }),
-    (g, f) => { if (f.v.t[0] && removeFrom(g.pl[f.p].trash, f.c)) { g.pl[f.p].sec.push(f.c); log(g, 'toSecurity', f.p, { card: f.c }); fire(g, 'secAdded', { owner: f.p, by: f.p }) } },
+    (g, f) => { if (f.v.t[0] && fromTrash(g, f.c)) { g.pl[f.p].sec.push(f.c); log(g, 'toSecurity', f.p, { card: f.c }); fire(g, 'secAdded', { owner: f.p, by: f.p }) } },
   ] },
   // Playing a card with Assembly. ev.target = which one, ev.by = the cost.
   { steps: [
@@ -298,7 +299,7 @@ const blastBases = (g: Game, p: Seat, c: number) => digimon(g, p).filter(x => !h
 /** One step that repeats until all cards for the Assembly are chosen and taken from the trash. */
 export function pickMaterial(g: Game, f: EffFrame, c: number, which: number, key: string): void | typeof AGAIN {
   const a = scr(g, c).assembly![which], p = ownerOf(g, c), got = f.v[key]
-  if (f.v.pick) { const m = f.v.pick[0]; delete f.v.pick; removeFrom(g.pl[p].trash, m); g.limbo.push(m); got.push(m) }
+  if (f.v.pick) { const m = f.v.pick[0]; delete f.v.pick; fromTrash(g, m); g.limbo.push(m); got.push(m) }
   let i = 0, before = 0
   while (i < a.groups.length && got.length >= before + a.groups[i].n) before += a.groups[i++].n
   if (i === a.groups.length) { for (const m of got) removeFrom(g.limbo, m); return }
@@ -347,6 +348,8 @@ const usedUp = (p: { used: number[] }, x: Eff, t: { c: number; e: number; w: Whe
   return n >= x.once
 }
 
+/** An "If ..." counts when the effect activates, not when it triggers (Q7190). These are asked about at once, or look at a Digimon that is about to be gone. */
+const early = (on: On) => on === 'would' || on === 'counter' || on === 'deletion' || on === 'discarded'
 function collect(g: Game, p: Perm, on: On, ev: Ev, subj: Perm | undefined, out = g.trig) {
   const n = p.stack.length - 1
   if (on === 'evo' && has(g, p, KX.noEvoFx)) return
@@ -356,21 +359,21 @@ function collect(g: Game, p: Perm, on: On, ev: Ev, subj: Perm | undefined, out =
       const x = list[e]
       if (x.on !== on) continue
       const t: Trigger = { c, u: p.uid, e, w: i === n ? 'top' : 'inh', p: p.owner, ev }
-      if (usedUp(p, x, t) || (x.when && !x.when(g, t, subj)) || (x.cond && !x.cond(g, t))) continue
+      if (usedUp(p, x, t) || (x.when && !x.when(g, t, subj)) || (x.cond && early(on) && !x.cond(g, t))) continue
       out.push(t)
     }
   }
   const l = lent(g, p)
   if (l >= 0) scr(g, l).top.forEach((x, e) => {
     const t: Trigger = { c: l, u: p.uid, e, w: 'top', p: p.owner, ev }
-    if (x.on === on && !usedUp(p, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || x.cond(g, t))) out.push(t)
+    if (x.on === on && !usedUp(p, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || !early(on) || x.cond(g, t))) out.push(t)
   })
   for (const c of p.links) {
     const list = scr(g, c).link
     if (!list || (on === 'linking' && c !== ev.c)) continue
     list.forEach((x, e) => {
       const t: Trigger = { c, u: p.uid, e, w: 'link', p: p.owner, ev }
-      if (x.on === on && !usedUp(p, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || x.cond(g, t))) out.push(t)
+      if (x.on === on && !usedUp(p, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || !early(on) || x.cond(g, t))) out.push(t)
     })
   }
 }
@@ -380,7 +383,7 @@ function collectFrom(g: Game, cards: number[], w: 'up' | 'trash', on: On, ev: Ev
     const list = scr(g, c)[w]
     if (list) list.forEach((x, e) => {
       const t: Trigger = { c, u: -1, e, w, p: ownerOf(g, c), ev }
-      if (x.on === on && !usedUp({ used: g.usedUp }, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || x.cond(g, t))) g.trig.push(t)
+      if (x.on === on && !usedUp({ used: g.usedUp }, x, t) && (!x.when || x.when(g, t, subj)) && (!x.cond || !early(on) || x.cond(g, t))) g.trig.push(t)
     })
   }
 }
@@ -394,14 +397,17 @@ export function fire(g: Game, on: On, ev: Ev, subj?: Perm, only?: Perm) {
 }
 function stillValid(g: Game, t: Trigger): boolean {
   const x = effOf(g, t)
-  if (x.on === 'deletion' || x.on === 'discarded' || x.always) return true
-  if (t.w === 'up' || t.w === 'trash') return (t.w === 'up' ? g.up : g.pl[t.p].trash).includes(t.c) && !usedUp({ used: g.usedUp }, x, t) && (!x.cond || x.cond(g, t))
+  if (x.always) return true
+  if (x.on === 'deletion' || x.on === 'discarded') return g.pl[ownerOf(g, t.c)].trash.includes(t.c)      // gone from there, it can't activate any more (Q6396, Q6819)
+  if (t.w === 'up' || t.w === 'trash') return (t.w === 'up' ? g.up : g.pl[t.p].trash).includes(t.c) && !usedUp({ used: g.usedUp }, x, t)
   const p = perm(g, t.u)
   if (!p) return false
   if (x.on === 'evo' && has(g, p, KX.noEvoFx)) return false
   if (t.w === 'link' ? !p.links.includes(t.c) : t.w === 'inh' ? topCard(p) === t.c || !p.stack.includes(t.c) : topCard(p) !== t.c && lent(g, p) !== t.c) return false
-  return !usedUp(p, x, t) && (!x.cond || x.cond(g, t))
+  return !usedUp(p, x, t)
 }
+/** Its "If ..." holds right now. */
+const ready = (g: Game, t: Trigger): boolean => { const x = effOf(g, t); return early(x.on!) || !x.cond || x.cond(g, t) }
 
 /** Effects with one timing that another effect may use now. */
 export function usableEffects(g: Game, p: Perm, on: On, by: Seat): Trigger[] {
@@ -442,6 +448,14 @@ export function removeFrom(a: number[], c: number): boolean {
   const i = a.indexOf(c)
   if (i < 0) return false
   a.splice(i, 1)
+  return true
+}
+/** Takes a card out of the trash. Its effects that were waiting there can't activate any more, not even if it comes back. */
+export function fromTrash(g: Game, c: number): boolean {
+  if (!removeFrom(g.pl[ownerOf(g, c)].trash, c)) return false
+  const stays = (t: Trigger) => t.c !== c || !(effOf(g, t).on === 'deletion' || effOf(g, t).on === 'discarded')
+  g.trig = g.trig.filter(stays)
+  for (const f of g.stack) if (f.k === 'trigs' && f.list.some(t => !stays(t))) { f.list = f.list.filter(stays); delete f.v.o }
   return true
 }
 export function recover(g: Game, p: Seat, n: number) {
@@ -537,10 +551,13 @@ function preventers(g: Game, f: LeaveFrame, seat: Seat): Trigger[] {
   const out: Trigger[] = []
   for (const uid of f.uids) {
     const p = perm(g, uid)
-    if (!p || f.v.saved.includes(uid)) continue
-    const ev: Ev = { uid, owner: p.owner, cause: f.cause, by: f.by, target: f.to === 'trash' ? 1 : 0 }
-    for (const q of g.pl[seat].area) collect(g, q, 'would', ev, p, out)
-    if (p.owner !== seat || f.to !== 'trash') continue
+    if (!p) continue
+    const saved = f.v.saved.includes(uid)
+    const ev: Ev = { uid, owner: p.owner, cause: f.cause, by: f.by, target: f.to === 'trash' ? 1 : 0 }, l: Trigger[] = []
+    for (const q of g.pl[seat].area) collect(g, q, 'would', ev, p, l)
+    // The rest has triggered all the same, so <Decode> still works after <Evade> (Q6789).
+    out.push(...(saved ? l.filter(t => !effOf(g, t).saves) : l))
+    if (saved || p.owner !== seat || f.to !== 'trash') continue
     const kw = stats(g, p).kw
     if (kw & KW.evade && !p.suspended) out.push(keyTrig(g, p, KEY.evade, ev))
     if (kw & KW.barrier && f.cause === 'battle' && g.pl[seat].sec.length) out.push(keyTrig(g, p, KEY.barrier, ev))
@@ -769,8 +786,8 @@ export function canUse(g: Game, p: Seat, c: number): boolean {
   return (d.kind === 'option' || d.dual === 'option') && (hasColors(g, p, d.optColors ?? d.colors, scr(g, c).colorAlso) || !!scr(g, c).noColor?.(g, p))
 }
 function hasColors(g: Game, p: Seat, colors: string[], also: string[] = []): boolean {
-  const have = g.pl[p].area.flatMap(x => (x.kind !== 'O' ? topDef(g, x).colors : []))
-  return colors.every(c => have.includes(c)) || also.some(c => have.includes(c))   // the breeding area does not count (3-4-7-8)
+  const { area, raise } = g.pl[p], have = (raise ? [...area, raise] : area).flatMap(x => (x.kind !== 'O' ? topDef(g, x).colors : []))
+  return colors.every(c => have.includes(c)) || also.some(c => have.includes(c))   // anywhere on the field, so the breeding area counts too (4-22-2, Q4066)
 }
 export function canAttack(g: Game, x: Perm, s = stats(g, x)): boolean {
   return x.kind === 'D' && !x.suspended && (x.entered !== g.turn || (s.kw & KW.rush) !== 0) && !(s.kw & (KW.noAttack | KW.noSuspend))
@@ -953,10 +970,12 @@ function trigStep(g: Game, f: Extract<Frame, { k: 'trigs' }>) {
   f.list = f.list.filter(t => stillValid(g, t))
   if (!f.list.length) { g.stack.pop(); return }
   const p = f.list.some(t => t.p === g.tp) ? g.tp : opp(g.tp)
+  // What can't be used now may become usable through the player's other effects, so it waits for those.
+  if (!f.list.some(t => t.p === p && ready(g, t))) { f.list = f.list.filter(t => t.p !== p); return }
   f.v.seat = [p]
   const opts: number[] = [], seen: string[] = []
   f.list.forEach((t, i) => {
-    if (t.p !== p) return
+    if (t.p !== p || !ready(g, t)) return
     const key = `${g.defs[t.c]}/${t.e}/${t.w}/${t.u}`
     if (!seen.includes(key)) { seen.push(key); opts.push(i) }
   })
