@@ -1,5 +1,5 @@
 /** What a player may see, and named moves. See PROTOCOL.md. */
-import { KW } from './types.ts'
+import { KW, KX } from './types.ts'
 import type { CardDef, Game, KwName, LogEvent, Mv, Perm, Seat } from './types.ts'
 import { CARD_LIST, apply, canAttack, def, legal, opp, permOrRaise, stats, topCard, topDef } from './core.ts'
 
@@ -12,7 +12,7 @@ export interface PlayerView {
   seat: Seat; hand: CardRef[] | null; handCount: number; deckCount: number; eggCount: number
   security: { count: number; faceUp: { index: number; card: CardRef }[] }; trash: CardRef[]; breeding: PermView | null; area: PermView[]
 }
-export type MoveType = 'mulligan' | 'keep' | 'hatch' | 'moveOut' | 'skip' | 'play' | 'option' | 'digivolve' | 'attack' | 'activate' | 'pass' | 'block' | 'noBlock' | 'pick' | 'done'
+export type MoveType = 'mulligan' | 'keep' | 'hatch' | 'moveOut' | 'skip' | 'play' | 'option' | 'digivolve' | 'dna' | 'link' | 'attack' | 'activate' | 'pass' | 'block' | 'noBlock' | 'pick' | 'done'
 export interface Move { id: string; type: MoveType; text: string; card?: number; perm?: number; target?: number | 'player'; cost?: number; memoryAfter?: number }
 export interface Prompt { text: string; source: CardRef | null; kind: string; min: number; max: number; chosen: number[] }
 export interface View {
@@ -35,9 +35,9 @@ function permView(g: Game, p: Perm): PermView {
   const s = stats(g, p), d = topDef(g, p), raise = g.pl[p.owner].raise === p
   return {
     uid: p.uid, owner: p.owner, kind: p.kind === 'T' ? 'tamer' : p.kind === 'O' ? 'option' : d.kind === 'egg' ? 'egg' : 'digimon',
-    top: ref(g, topCard(p)), under: p.stack.slice(0, -1).reverse().map(c => ref(g, c)), links: [],
+    top: ref(g, topCard(p)), under: p.stack.slice(0, -1).reverse().map(c => ref(g, c)), links: p.links.map(c => ref(g, c)),
     suspended: p.suspended, level: d.level, dp: d.dp === null ? null : s.dp, baseDp: d.dp, securityAttack: s.sa,
-    keywords: (Object.keys(KEYWORD) as KwName[]).filter(k => s.kw & KW[k]).map(k => KEYWORD[k]!),
+    keywords: (Object.keys(KEYWORD) as KwName[]).filter(k => s.kw & KW[k]).map(k => KEYWORD[k]!).concat(s.kx & -KX.execute ? ['Execute'] : [], s.kx & -KX.ascension ? ['Ascension'] : [], s.kx & -KX.decode ? ['Decode'] : []),
     canAttack: !raise && canAttack(g, p, s),
   }
 }
@@ -45,7 +45,7 @@ function playerView(g: Game, s: Seat, me: Seat): PlayerView {
   const p = g.pl[s]
   return {
     seat: s, hand: s === me ? p.hand.map(c => ref(g, c)) : null, handCount: p.hand.length, deckCount: p.deck.length, eggCount: p.eggs.length,
-    security: { count: p.sec.length, faceUp: [] }, trash: p.trash.map(c => ref(g, c)),
+    security: { count: p.sec.length, faceUp: g.up.length ? p.sec.flatMap((c, i) => (g.up.includes(c) ? [{ index: p.sec.length - 1 - i, card: ref(g, c) }] : [])) : [] }, trash: p.trash.map(c => ref(g, c)),
     breeding: p.raise && permView(g, p.raise), area: p.area.map(x => permView(g, x)),
   }
 }
@@ -56,9 +56,11 @@ function describe(g: Game, m: Mv): Move {
   const id = idOf(m), q = g.pend!, top = g.stack[g.stack.length - 1]
   const after = (cost: number) => ({ cost, memoryAfter: g.mem - cost })
   switch (m.t) {
-    case 'play': return { id, type: 'play', text: `Play ${name(g, m.c)}`, card: m.c, ...after(m.cost) }
+    case 'play': return { id, type: 'play', text: `Play ${name(g, m.c)}${m.asm === undefined ? '' : ' with Assembly'}`, card: m.c, ...after(m.cost) }
     case 'option': return { id, type: 'option', text: `Use ${name(g, m.c)}`, card: m.c, ...after(m.cost) }
     case 'evo': return { id, type: 'digivolve', text: `Digivolve ${permName(g, m.u)} into ${name(g, m.c)}`, card: m.c, perm: m.u, target: m.u, ...after(m.cost) }
+    case 'dna': return { id, type: 'dna', text: `DNA digivolve ${permName(g, m.u)} and ${permName(g, m.v)} into ${name(g, m.c)}`, card: m.c, perm: m.u, target: m.v, ...after(m.cost) }
+    case 'link': return { id, type: 'link', text: `Link ${name(g, m.c)} to ${permName(g, m.u)}`, card: m.c, perm: m.u, target: m.u, ...after(m.cost) }
     case 'attack': return { id, type: 'attack', text: `${permName(g, m.u)} attacks ${m.to < 0 ? 'the player' : permName(g, m.to)}`, perm: m.u, target: m.to < 0 ? 'player' : m.to }
     case 'act': return { id, type: 'activate', text: `Use the effect of ${name(g, m.c)}`, card: m.c, perm: m.u }
     case 'pass': return { id, type: 'pass', text: 'End the turn', memoryAfter: -3 }
@@ -73,7 +75,7 @@ function describe(g: Game, m: Mv): Move {
     case 'attack': return { id, type: 'pick', text: o < 0 ? 'Attack the player' : `Attack ${permName(g, o)}`, target: o < 0 ? 'player' : o, ...(o < 0 ? null : { perm: o }) }
     case 'choice': return { id, type: 'pick', text: o >= 10 ? q.text.split('\n')[o - 9] : q.opts.includes(0) ? (o ? 'Yes' : 'No') : String(o) }
   }
-  if ((q.kind === 'order' || q.kind === 'would') && (top.k === 'trigs' || top.k === 'leave')) { const t = top.list[o]; return { id, type: 'pick', text: `${name(g, t.c)}'s effect`, card: t.c, perm: t.u } }
+  if ((q.kind === 'order' || q.kind === 'would') && (top.k === 'trigs' || top.k === 'leave' || top.k === 'attack')) { const t = top.list[o]; return { id, type: 'pick', text: `${name(g, t.c)}'s effect`, card: t.c, perm: t.u } }
   return { id, type: 'pick', text: name(g, o), card: o }
 }
 

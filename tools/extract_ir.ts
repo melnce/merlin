@@ -15,10 +15,11 @@ const cards: Record<string, unknown> = {}, failed: Record<string, string> = {}
 
 function evaluate(file: string): unknown {
   const src = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
-  const consts = new Map<string, ts.Expression>()
+  const consts = new Map<string, ts.Expression>(), helpers = new Map<string, ts.FunctionDeclaration>()
   let found: ts.Expression | undefined
   for (const s of src.statements) {
     if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) consts.set(d.name.text, d.initializer)
+    if (ts.isFunctionDeclaration(s) && s.name) helpers.set(s.name.text, s)
     if (ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)) {
       const c = s.expression
       if (!ts.isIdentifier(c.expression) || c.expression.text !== 'registerIrCard') throw new Error('calls ' + c.expression.getText())
@@ -26,27 +27,77 @@ function evaluate(file: string): unknown {
       found = c.arguments[1]
     }
   }
-  const val = (e: ts.Expression): unknown => {
-    if (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) return val(e.expression)
+  type Env = Map<string, unknown>
+  /** A helper function of the card file, as long as it only returns a value. */
+  const func = (e: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration, env: Env) => (...args: unknown[]): unknown => {
+    const in1: Env = new Map(env)
+    e.parameters.forEach((p, i) => bind(p.name, args[i] === undefined && p.initializer ? val(p.initializer, in1) : args[i], in1))
+    if (!e.body) throw new Error('function without a body')
+    if (!ts.isBlock(e.body)) return val(e.body, in1)
+    for (const s of e.body.statements) {
+      if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) bind(d.name, val(d.initializer!, in1), in1)
+      else if (ts.isReturnStatement(s) && s.expression) return val(s.expression, in1)
+      else throw new Error('statement ' + ts.SyntaxKind[s.kind])
+    }
+    throw new Error('function without a value')
+  }
+  const bind = (n: ts.BindingName, v: unknown, env: Env) => {
+    if (ts.isIdentifier(n)) { env.set(n.text, v); return }
+    n.elements.forEach((b, i) => {
+      if (!ts.isBindingElement(b) || b.dotDotDotToken) throw new Error('pattern')
+      const x = (v as Record<string, unknown>)[ts.isArrayBindingPattern(n) ? i : (b.propertyName ?? b.name).getText()]
+      bind(b.name, x === undefined && b.initializer ? val(b.initializer, env) : x, env)
+    })
+  }
+  const LISTS = new Set(['map', 'flatMap', 'filter', 'concat', 'slice'])
+  const val = (e: ts.Expression, env: Env = new Map()): unknown => {
+    const v = (x: ts.Expression) => val(x, env)
+    if (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) return v(e.expression)
     if (ts.isStringLiteralLike(e)) return e.text
     if (ts.isNumericLiteral(e)) return Number(e.text)
-    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken) return -(val(e.operand) as number)
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken) return -(v(e.operand) as number)
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return !v(e.operand)
     if (e.kind === ts.SyntaxKind.TrueKeyword) return true
     if (e.kind === ts.SyntaxKind.FalseKeyword) return false
     if (e.kind === ts.SyntaxKind.NullKeyword) return null
-    if (ts.isElementAccessExpression(e) && e.expression.getText() === 'compiledEffects') return shared(String(val(e.argumentExpression)))
-    if (ts.isCallExpression(e) && e.expression.getText() === 'getCompiledCard') return shared(String(val(e.arguments[0])))
-    if (ts.isCallExpression(e) && e.expression.getText() === 'structuredClone') return val(e.arguments[0])
-    if (ts.isIdentifier(e)) { const x = consts.get(e.text); if (!x) throw new Error('unknown name ' + e.text); return val(x) }
-    if (ts.isPropertyAccessExpression(e)) { const o = val(e.expression) as Record<string, unknown>; if (!(e.name.text in o)) throw new Error('no ' + e.getText()); return o[e.name.text] }
-    if (ts.isElementAccessExpression(e)) { const o = val(e.expression) as Record<string, unknown>, k = String(val(e.argumentExpression)); if (!(k in o)) throw new Error('no ' + e.getText()); return o[k] }
-    if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap(x => ts.isSpreadElement(x) ? val(x.expression) as unknown[] : [val(x)])
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return func(e, env)
+    if (ts.isConditionalExpression(e)) return v(v(e.condition) ? e.whenTrue : e.whenFalse)
+    if (ts.isTemplateExpression(e)) return e.head.text + e.templateSpans.map(t => String(v(t.expression)) + t.literal.text).join('')
+    if (ts.isBinaryExpression(e)) {
+      const k = e.operatorToken.kind, a = v(e.left)
+      if (k === ts.SyntaxKind.AmpersandAmpersandToken) return a && v(e.right)
+      if (k === ts.SyntaxKind.BarBarToken) return a || v(e.right)
+      if (k === ts.SyntaxKind.QuestionQuestionToken) return a ?? v(e.right)
+      if (k === ts.SyntaxKind.EqualsEqualsEqualsToken) return a === v(e.right)
+      if (k === ts.SyntaxKind.ExclamationEqualsEqualsToken) return a !== v(e.right)
+      throw new Error('operator ' + e.operatorToken.getText())
+    }
+    if (ts.isElementAccessExpression(e) && e.expression.getText() === 'compiledEffects') return shared(String(v(e.argumentExpression)))
+    if (ts.isCallExpression(e)) {
+      const f = e.expression, args = () => e.arguments.map(v)
+      if (f.getText() === 'getCompiledCard') return shared(String(v(e.arguments[0])))
+      if (f.getText() === 'structuredClone') return v(e.arguments[0])
+      if (ts.isPropertyAccessExpression(f) && LISTS.has(f.name.text)) { const l = v(f.expression); if (Array.isArray(l)) return (l as any)[f.name.text](...args()) }
+      if (ts.isIdentifier(f)) { const g = v(f); if (typeof g === 'function') return g(...args()) }
+      throw new Error('call ' + e.getText().slice(0, 40))
+    }
+    if (ts.isIdentifier(e)) {
+      if (env.has(e.text)) return env.get(e.text)
+      if (e.text === 'undefined') return undefined
+      const x = consts.get(e.text), h = helpers.get(e.text)
+      if (h) return func(h, new Map())
+      if (!x) throw new Error('unknown name ' + e.text)
+      return val(x)
+    }
+    if (ts.isPropertyAccessExpression(e)) { const o = v(e.expression) as Record<string, unknown>; if (!(e.name.text in o)) throw new Error('no ' + e.getText()); return o[e.name.text] }
+    if (ts.isElementAccessExpression(e)) { const o = v(e.expression) as Record<string, unknown>, k = String(v(e.argumentExpression)); if (!(k in o)) throw new Error('no ' + e.getText()); return o[k] }
+    if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap(x => ts.isSpreadElement(x) ? v(x.expression) as unknown[] : [v(x)])
     if (ts.isObjectLiteralExpression(e)) {
       const o: Record<string, unknown> = {}
       for (const p of e.properties) {
-        if (ts.isSpreadAssignment(p)) Object.assign(o, val(p.expression))
-        else if (ts.isShorthandPropertyAssignment(p)) { if (!TEXT.has(p.name.text)) o[p.name.text] = val(p.name) }
-        else if (ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name)) { if (!TEXT.has((p.name as ts.Identifier).text)) o[(p.name as ts.Identifier).text] = val(p.initializer) }
+        if (ts.isSpreadAssignment(p)) Object.assign(o, v(p.expression))
+        else if (ts.isShorthandPropertyAssignment(p)) { if (!TEXT.has(p.name.text)) o[p.name.text] = v(p.name) }
+        else if (ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name)) { if (!TEXT.has((p.name as ts.Identifier).text)) o[(p.name as ts.Identifier).text] = v(p.initializer) }
         else throw new Error('property ' + p.getText().slice(0, 40))
       }
       return o

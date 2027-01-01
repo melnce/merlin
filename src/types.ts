@@ -5,7 +5,10 @@ export interface CardDef {
   evo: { color: string; level: number; cost: number }[]
   traits: string[]; form: string[]; attribute: string[]; rarity: string; max: number
   inh?: 1                    // has an inherited effect
-  dual?: Kind; special?: string[]
+  dual?: Kind; optColors?: string[]   // a DUAL card: also an Option, with its own colour requirements
+  byMay?: 1                  // its text has a "By ..., you may ..."
+  linkDp?: number; overflow?: number
+  txt?: string[]             // which of the phrases that effects look for "in its text" it contains
 }
 
 // Keyword bits, and "can't ..." states that work the same way
@@ -15,6 +18,10 @@ const names = ['blocker', 'piercing', 'jamming', 'reboot', 'retaliation', 'unblo
 export type KwName = typeof names[number]
 export const KW = Object.fromEntries(names.map((n, i) => [n, 1 << i])) as Record<KwName, number>
 
+// A second word, for when the first is full. Written as negative numbers wherever a keyword number is passed around.
+const names2 = ['execute', 'ascension', 'decode', 'noEvoFx', 'foeNoReturn', 'foeNoDeDigivolve'] as const
+export const KX = Object.fromEntries(names2.map((n, i) => [n, -(1 << i)])) as Record<typeof names2[number], number>
+
 /** A lasting change on a permanent or a player. Gone when turn `until` has ended. */
 export interface Mod { t: 'dp' | 'sa' | 'kw'; v: number; until: number }   // until -1 = end of this attack
 /** A change to all of a player's Digimon that match filter `fl`, also ones that arrive later. */
@@ -23,6 +30,7 @@ export interface WideMod extends Mod { fl: number; c: number; u: number; p: Seat
 export interface Perm {
   uid: number; owner: Seat; kind: 'D' | 'T' | 'O'   // Digimon, Tamer, Option left in the battle area
   stack: number[]            // card ids, bottom first, top last
+  links: number[]            // link cards, oldest first
   suspended: boolean
   entered: number            // turn it was played, 0 if it may attack (hatched)
   mods: Mod[]
@@ -37,9 +45,10 @@ export interface Player {
 
 export type On = 'play' | 'evo' | 'attack' | 'startTurn' | 'startMain' | 'endTurn' | 'endAttack' | 'deletion' | 'moved' | 'blocked'   // about itself, or the turn
   | 'anyPlayed' | 'anyEvo' | 'anyAttack' | 'anyDeleted' | 'anySuspended' | 'anyUnsuspended' | 'anyMoved' | 'blockerUsed' | 'battleWon'
+  | 'counter' | 'linking' | 'anyLinked' | 'discarded'   // linking, discarded = about this very card
   | 'secRemoved' | 'secAdded' | 'optionUsed' | 'handTrashed' | 'underTrashed' | 'switched' | 'underAdded'
   | 'would'                                   // may stop a Digimon from leaving
-export type Where = 'top' | 'inh' | 'main' | 'sec' | 'after' | 'key'
+export type Where = 'top' | 'inh' | 'main' | 'sec' | 'after' | 'key' | 'up' | 'trash' | 'link'   // up = face up in security, trash = works from the trash
 
 /** Event data a trigger carries. */
 export interface Ev { uid?: number; owner?: Seat; cause?: string; target?: number; c?: number; by?: number; cards?: number[] }
@@ -51,8 +60,8 @@ export type Frame =
   | { k: 'turn'; pc: number; v: Record<string, number[]> }
   | { k: 'eff'; pc: number; c: number; u: number; e: number; w: Where; p: Seat; ev: Ev; v: Record<string, number[]> }
   | { k: 'trigs'; list: Trigger[]; pc: number; v: Record<string, number[]> }
-  | { k: 'option'; pc: number; c: number; p: Seat }
-  | { k: 'attack'; pc: number; a: number; t: number; done: number; free: boolean; v: Record<string, number[]> }
+  | { k: 'option'; pc: number; c: number; p: Seat; v: Record<string, number[]> }
+  | { k: 'attack'; pc: number; a: number; t: number; done: number; free: boolean; list: Trigger[]; v: Record<string, number[]> }
   | { k: 'check'; pc: number; c: number; a: number; p: Seat }
   /** Permanents about to leave the battle area. saved/tried/no are kept in v. */
   | { k: 'leave'; pc: number; uids: number[]; to: LeaveTo; cause: 'battle' | 'effect' | 'zero'; by: number; foes: number[]; list: Trigger[]; v: Record<string, number[]> }
@@ -68,8 +77,11 @@ export interface Pending {
 
 /** Compact move. Fields: c = card id, u = permanent uid, t = target uid (-1 = player), i = option number. */
 export type Mv =
-  | { t: 'play' | 'option'; c: number; cost: number }
+  | { t: 'play'; c: number; cost: number; asm?: number }   // asm = which Assembly to use
+  | { t: 'option'; c: number; cost: number }
+  | { t: 'dna'; c: number; u: number; v: number; cost: number }   // u ends up above v
   | { t: 'evo'; c: number; u: number; cost: number }
+  | { t: 'link'; c: number; u: number; cost: number }
   | { t: 'attack'; u: number; to: number }
   | { t: 'act'; c: number; u: number; e: number }
   | { t: 'pass' }
@@ -87,6 +99,10 @@ export interface Game {
   nextUid: number
   pl: [Player, Player]
   stack: Frame[]; trig: Trigger[]; pend: Pending | null
+  up: number[]               // face-up security cards
+  usedUp: number[]           // once-per-turn effects used this turn by cards that are not permanents
+  trashFx: boolean           // a card in these decks has an effect that works from the trash
+  linked: boolean            // some Digimon has a link card
   limbo: number[]            // cards being resolved, checked or revealed
   neg: boolean               // some Digimon may be at 0 DP
   minus: boolean             // a card in these decks changes others' DP all the time

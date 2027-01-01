@@ -1,5 +1,5 @@
 /** Filters, conditions and counts from the card data, turned into functions. Anything not understood throws, so a card is never half right. */
-import { KW } from './types.ts'
+import { KW, KX } from './types.ts'
 import type { CardDef, Game, KwName, Perm, Seat } from './types.ts'
 import { CARD_LIST, def, dpOf, has, opp, perm, permOrRaise, stats, topCard, topDef } from './core.ts'
 import type { Ctx } from './core.ts'
@@ -27,7 +27,8 @@ const KEYWORDS: Record<string, KwName> = {
   Alliance: 'alliance', Evade: 'evade', Barrier: 'barrier', Fortitude: 'fortitude', 'Armor Purge': 'armorPurge', Collision: 'collision',
   Vortex: 'vortex', Scapegoat: 'scapegoat', IceClad: 'iceclad',
 }
-export const keywordBit = (k: string): number => KEYWORDS[k] ? KW[KEYWORDS[k]] : no('keyword ' + k)
+const KEYWORDS2: Record<string, number> = { Execute: KX.execute, Ascension: KX.ascension, Decode: KX.decode }
+export const keywordBit = (k: string): number => KEYWORDS[k] ? KW[KEYWORDS[k]] : KEYWORDS2[k] ?? no('keyword ' + k)
 
 // ---------- cards ----------
 
@@ -40,6 +41,7 @@ function refPred(r: Ref): CardPred {
   const name = (d: CardDef) => t.some(x => d.name.toLowerCase().includes(x)), trait = (d: CardDef) => lower(allTraits(d)).some(y => t.includes(y))
   const f: CardPred =
     r.match === 'name' ? name : r.match === 'nameExact' ? d => t.includes(d.name.toLowerCase()) : r.match === 'trait' ? trait :
+    r.match === 'text' || r.match === 'any' ? d => name(d) || lower(allTraits(d)).some(y => t.some(x => y.includes(x))) || r.tokens.some(x => d.txt?.includes(x)) :
     r.match === 'traitContains' ? d => lower(allTraits(d)).some(y => t.some(x => y.includes(x))) : no('match ' + r.match)
   return r.negate ? d => !f(d) : f
 }
@@ -227,6 +229,18 @@ export function condition(c: Ir, binds?: Binds): Cond {
   const ok = (...k: string[]) => only(c, ['kind', ...k], c.kind)
   const pf = (f: Ir) => { const p = permFilter(f ?? {}, binds); if (p.late) seen.late = true; return p }
   const count = (side: 'mine' | 'opponent' | 'any'): Num => {
+    const zones = [c.filter?.zone ?? 'battleArea'].flat() as string[]
+    if (zones[0] === 'security') {
+      const { zone: _, faceUp, controller, controllerDefault, ...rest } = c.filter
+      if (!faceUp) no('condition on face-down security')
+      const p = cardFilter(rest), who = controller ?? controllerDefault ?? side
+      return (g, x) => seats(who, x.p).reduce<number>((a, s) => a + g.up.filter(i => g.pl[s].sec.includes(i) && p(def(g, i))).length, 0)
+    }
+    if (zones.includes('breeding')) {
+      const { zone: _, ...rest } = c.filter, p = pf({ ...rest, countMax: undefined, controller: rest.controller ?? side })
+      if (zones.some(z => z !== 'battleArea' && z !== 'breeding') || p.pool || rest.distinctNames) no('condition zone')
+      return (g, x, v) => (zones.includes('battleArea') ? matching(g, p, x, v).length : 0) + seats(p.seat, x.p).filter(s => g.pl[s].raise && p.test(g, g.pl[s].raise!, x, v)).length
+    }
     const p = pf({ ...c.filter, countMax: undefined, distinctNames: undefined, controller: c.filter?.controller ?? side })
     return c.filter?.distinctNames ? (g, x, v) => new Set(matching(g, p, x, v).map(t => topDef(g, t).name)).size : (g, x, v) => matching(g, p, x, v).length
   }
@@ -294,6 +308,8 @@ export function condition(c: Ir, binds?: Binds): Cond {
       const f: Cond = (g, x) => underCards(g, x).filter(i => p(def(g, i))).length >= min
       return c.kind === 'selfLacksInDigivolutionCards' ? (g, x) => !f(g, x) : f
     }
+    case 'selfDigivolutionStackDistinctColorCount': ok('op', 'value'); return (g, x) => cmp(c.op ?? 'gte', new Set(underCards(g, x).flatMap(i => def(g, i).colors)).size, c.value)
+    case 'triggerPlayedOrDigivolvedByEffect': ok(); return (_g, x) => (x.ev.by ?? -1) >= 0
     case 'selfBattlesOpponentMatching': {
       ok('filter')
       const p = pf(c.filter)

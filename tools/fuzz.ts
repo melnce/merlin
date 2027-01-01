@@ -8,7 +8,7 @@ import type { Game } from '../src/types.ts'
 const games = +(process.argv[2] ?? 200), from = +(process.argv[3] ?? 1), names = (process.argv[4] ?? Object.keys(DECKS).join()).split(',')
 function check(g: Game) {
   const all: number[] = [...g.limbo]
-  for (const p of g.pl) { all.push(...p.deck, ...p.eggs, ...p.hand, ...p.sec, ...p.trash); for (const x of p.raise ? [...p.area, p.raise] : p.area) { if (!x.stack.length) throw new Error('empty stack'); all.push(...x.stack) } }
+  for (const p of g.pl) { all.push(...p.deck, ...p.eggs, ...p.hand, ...p.sec, ...p.trash); for (const x of p.raise ? [...p.area, p.raise] : p.area) { if (!x.stack.length) throw new Error('empty stack'); all.push(...x.stack, ...x.links) } }
   if (all.length !== g.defs.length || new Set(all).size !== g.defs.length) throw new Error(`cards lost or doubled: ${all.length} of ${g.defs.length}`)
   for (const s of [0, 1] as const) for (const z of ['deck', 'hand', 'sec', 'trash'] as const) if (g.pl[s][z].some(c => (c < g.split ? 0 : 1) !== s)) throw new Error('card with the wrong owner in ' + z)
   if (g.winner === -1 && !legal(g).length) throw new Error('no legal move')

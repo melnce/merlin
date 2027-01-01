@@ -227,3 +227,69 @@ test('hidden cards stay hidden', () => {
   const g = pos({ hand: ['ST1-02'] }, { hand: ['ST1-16'], sec: ['ST1-15'] }), v = JSON.stringify(view(g, 0))
   assert.ok(!v.includes('ST1-16') && !v.includes('ST1-15')); eq(view(g, 0).players[1].handCount, 1); eq(view(g, 1).moves.length, 0)
 })
+
+// ---------- tournament decks: links, DUAL and ACE cards, counter timing ----------
+// BT21-071 Scopemon (Lv4, link 2, +3000), BT21-074 Satellamon (Lv5, 7000, [Appmon]), BT25-083 LadyDevimon (Lv5), BT25-085 BeelStarmon (DUAL, Lv6)
+
+test('linking costs memory, adds DP and uses [When Linking]; a second link card replaces the first', () => {
+  const g = go(pos({ hand: ['BT21-071', 'BT21-071', 'ST1-02', 'ST1-02'], area: [['BT21-074']] }), 'Link Scopemon to Satellamon')
+  eq(mem(g, 0), 3)
+  const p = digimon(g, 0)[0]
+  eq(dpOf(g, p), 10000); eq(p.links.length, 1)
+  go(g, 'Biyomon', 'Biyomon')                       // drew 2, then trashes 2
+  eq(g.pl[0].hand.length, 3)
+  go(g, 'Link Scopemon to Satellamon')
+  eq(p.links.length, 1); eq(dpOf(g, p), 10000); eq(view(g, 0).players[0].trash.filter(c => c.no === 'BT21-071').length, 1)
+})
+test('a Digimon already in play can be linked, and a link card goes when its requirement is no longer met', () => {
+  const g = go(pos({ hand: ['BT25-085'], area: [['BT21-074'], ['BT21-071', 'BT21-071']] }), 'Link Scopemon to Satellamon')
+  eq(digimon(g, 0).length, 1); eq(g.pl[0].trash.length, 1)
+  go(g, 'Biyomon', 'Biyomon')
+  go(g, 'Digivolve Satellamon into BeelStarmon')
+  eq(topDef(g, digimon(g, 0)[0]).no, 'BT25-085'); eq(digimon(g, 0)[0].links.length, 0)
+})
+test('a DUAL card can be used as an Option and then digivolves onto a Digimon for free', () => {
+  const me = { hand: ['BT25-085'], area: [['BT25-083']] }, foe = { area: [['ST1-05'], ['ST1-02']] }
+  let g = go(pos(me, foe), 'Use BeelStarmon')
+  eq(field(g, 1), 'ST1-02'); eq(mem(g, 1), 1)
+  while (!/^Arts/.test(view(g, 0).prompt?.text ?? '')) go(g, 'Skip')
+  go(g, 'LadyDevimon')
+  eq(field(g, 0), 'BT25-085'); eq(g.pl[0].trash.length, 0); eq(mem(g, 1), 1)
+  g = pos(me, foe)
+  go(g, 'Use BeelStarmon'); while (g.pend!.kind !== 'main' && g.tp === 0) go(g, 'Skip')
+  eq(field(g, 0), 'BT25-083'); eq(g.pl[0].trash.length, 1)
+})
+test('Blast Digivolve happens in the counter timing, one per attack', () => {
+  const g = go(pos({ area: [['ST1-05']], sec: ['ST1-02'] }, { sec: ['ST1-02'], hand: ['BT14-014', 'BT14-014'], area: [['ST1-05'], ['ST1-05']] }), 'Birdramon attacks the player')
+  eq(g.pend!.p, 1)
+  go(g, /MetalGreymon/, 'Birdramon')
+  eq(field(g, 1), 'BT14-014,ST1-05'); eq(field(g, 0), ''); eq(g.pl[1].hand.length, 2)   // its effect deleted the attacker
+  eq(g.pend!.kind, 'main'); eq(g.pl[1].sec.length, 1)
+})
+test('an ACE card that leaves the field costs its owner memory (Overflow)', () => {
+  const g = go(pos({ area: [['ST1-04', 'ST1-05', 'BT14-014']] }, { area: [{ stack: ['ST1-10'], suspended: true }] }), 'MetalGreymon attacks Phoenixmon')
+  eq(mem(g, 0), 2)
+})
+test('EX7-071 gives memory when an effect trashes it from under a Digimon, not when the Digimon is deleted', () => {
+  let g = go(pos({ hand: ['BT25-083'], area: [['EX7-071', 'BT21-071']] }), 'Digivolve Scopemon into LadyDevimon')
+  while (g.pend!.kind !== 'main') { const t = texts(g); go(g, t.includes('Hurricane Screw Shot') && /to trash$/.test(view(g, 0).prompt!.text) ? 'Hurricane Screw Shot' : t.includes('Skip') ? 'Skip' : /./) }
+  eq(mem(g, 0), 3)                                  // 5 - 3 + 1
+  g = go(pos({ area: [['EX7-071', 'BT21-071']] }, { area: [{ stack: ['ST1-10'], suspended: true }] }), 'Scopemon attacks Phoenixmon')
+  eq(mem(g, 0), 5)
+})
+test('Q2785: using an Option through an effect still needs its colours', () => {
+  const at = (opt: string) => { const g = pos({ hand: ['BT17-035', opt], area: [['ST3-07']] }); return go(g, 'Digivolve Unimon into Taomon') }
+  const offered = (opt: string) => { const g = at(opt); return g.pend!.kind !== 'main' }
+  assert.ok(offered('ST3-13')); assert.ok(!offered('ST1-13'))
+})
+test('Assembly plays a card for less with cards from the trash under it', () => {
+  const g = go(pos({ hand: ['EX12-063'], trash: ['EX12-061'] }, { area: [['ST1-02']] }), 'Play Karakurumon with Assembly')
+  while (g.pend!.kind !== 'main') go(g, /./)
+  eq(digimon(g, 0)[0].stack.length, 2); eq(mem(g, 0), 0)
+})
+test('DNA digivolution stacks two Digimon into a new one that is unsuspended and may attack', () => {
+  const g = go(pos({ hand: ['BT18-041'], area: [{ stack: ['ST2-02', 'ST2-09'], suspended: true }, { stack: ['ST4-10'], fresh: true }] }, { sec: ['ST1-02'] }), /^DNA digivolve/)
+  eq(field(g, 0), 'BT18-041'); eq(digimon(g, 0)[0].stack.length, 4); eq(mem(g, 0), 5)
+  while (g.pend!.kind !== 'main') go(g, /./)
+  go(g, 'MetalEtemon attacks the player')
+})

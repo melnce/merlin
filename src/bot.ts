@@ -33,11 +33,13 @@ function mainScore(g: Game, m: Mv): number {
     case 'pass': return 1.2
     case 'act': return 5
     case 'option': return 4.5 - over(m.cost) - m.cost * 0.2
+    case 'dna': return 11 - over(m.cost)
+    case 'link': return 4.5 + (def(g, m.c).linkDp ?? 0) / 3000 - (g.pl[p].hand.includes(m.c) ? 0 : 6) - m.cost * 0.5 - over(m.cost)
     case 'evo': { const lv = def(g, m.c).level ?? 3; return 7 + lv * 0.5 - m.cost * 0.7 - over(m.cost) + (g.pl[p].raise?.uid === m.u ? 1 : 0) }
     case 'play': {
       const d = def(g, m.c)
       if (d.kind === 'tamer') return 6 - over(m.cost)
-      return (d.level === 3 ? 4.5 - g.pl[p].area.length * 0.6 : 3 + (d.level ?? 3) - m.cost * 0.45) - over(m.cost)
+      return (m.asm !== undefined ? 3 : 0) + (d.level === 3 ? 4.5 - g.pl[p].area.length * 0.6 : 3 + (d.level ?? 3) - m.cost * 0.45) - over(m.cost)
     }
     case 'attack': {
       const a = perm(g, m.u)!, s = stats(g, a)
