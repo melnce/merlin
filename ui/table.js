@@ -32,7 +32,7 @@ const selMoves = () => sel && !busy ? mine(sel) : [];
 // ---------- drawing ----------
 const EGG = '<svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d2b1c" d="M5 1h4v1h1v2h1v2h1v4h-1v2h-1v1H4v-1H3v-2H2V6h1V4h1V2h1z"/><path fill="#b9cc8f" d="M5 2h4v2h1v2h1v1H9v1H7V7H5v1H3V6h1V4h1zM3 10h2V9h2v1h2V9h2v1h-1v2H4v-2z"/></svg>';
 const state = k => { const can = !busy && mine(k).length, tgt = selMoves().some(m => hits(m, k)) || direct(k) || v.prompt?.chosen.includes(+k.slice(1)) && k[0] === 'p'; return `${can && !sel ? 'can' : ''} ${tgt ? 'target' : ''} ${sel === k ? 'sel' : ''}`; };
-const KW = { CannotAttack: "Can't attack", CannotBlock: "Can't block" };
+const KW = { CannotAttack: "Can't attack", CannotBlock: "Can't block", CannotUnsuspend: "Can't unsuspend", CannotSwitchTarget: 'Target locked' };
 const kws = p => p.keywords.length ? `<span class="kws">${p.keywords.slice(0, 2).map(x => `<span>${esc(KW[x] || x)}</span>`).join('')}</span>` : '';
 function permHtml(p) {
   const k = 'p' + p.uid, c = C(p.top), more = p.under.length > 4 ? p.under.length - 3 : 0, show = more ? p.under.slice(0, 3) : p.under;
@@ -120,11 +120,11 @@ function ask() {
   const p = v.prompt, src = p.source, known = id => [...v.players.flatMap(x => [...x.trash, ...(x.hand || []), ...[x.breeding, ...x.area].filter(Boolean).flatMap(y => [y.top, ...y.under, ...y.links])]), ...v.resolving, ...v.players.flatMap(x => x.security.faceUp.map(f => f.card))].find(r => r.id === id);
   const cards = v.moves.filter(m => m.card !== undefined && known(m.card)), rest = v.moves.filter(m => !cards.includes(m) && !onBoard(m)), onb = v.moves.some(onBoard);
   const t = src && (spoke?.id === src.id ? spoke.text : C(src).effectText || C(src).inheritedEffectText);
-  const nums = p.chosen.map(known).filter(Boolean), off = cards.some(m => v.resolving.some(r => r.id === m.card)) ? v.resolving.filter(r => r.id !== src?.id && !p.chosen.includes(r.id) && !cards.some(m => m.card === r.id)) : [];
+  const nums = p.chosen.map(known).filter(Boolean), off = p.kind === 'choice' || cards.some(m => v.resolving.some(r => r.id === m.card)) ? v.resolving.filter(r => r.id !== src?.id && !p.chosen.includes(r.id) && !cards.some(m => m.card === r.id)) : [];
   box.classList.toggle('away', peekField);
   if (peekField) { box.innerHTML = '<button class="mv" data-peek>Back to the choice</button>'; return; }
   box.innerHTML = `${src ? `<div class="src">${whole(src.no)}</div>` : ''}<div class="q"><h2>${p.kind === 'block' ? 'Block the attack?' : esc(src ? C(src).name : p.text)}</h2><p>${p.kind === 'block' ? 'Tap a yellow Digimon to block with it.' : (src ? esc(p.text) + (/[?.!]$/.test(p.text) ? ' ' : '. ') : '') + (onb ? 'Tap a yellow target.' : '') + (p.max > 1 ? ` ${p.chosen.length} of ${p.max} chosen.` : '')}</p>${t && p.kind !== 'block' ? `<p class="fx">${rules(t)}</p>` : ''}` +
-    `${cards.length || nums.length ? `<div class="opts">${nums.map((r, i) => `<span class="had">${whole(r.no)}<b>${i + 1}</b></span>`).join('')}${cards.map(m => `<button data-m="${esc(m.id)}" aria-label="${esc(m.text)}">${whole(known(m.card).no)}</button>`).join('')}${off.map(r => `<span class="off">${whole(r.no)}</span>`).join('')}</div>` : ''}` +
+    `${cards.length || nums.length || off.length ? `<div class="opts">${nums.map((r, i) => `<span class="had">${whole(r.no)}<b>${i + 1}</b></span>`).join('')}${cards.map(m => `<button data-m="${esc(m.id)}" aria-label="${esc(m.text)}">${whole(known(m.card).no)}${[C(known(m.card)).name, C(known(m.card)).name + "'s effect"].includes(m.text) ? '' : `<small>${esc(m.text.replace(C(known(m.card)).name + "'s ", '').replace(/^./, x => x.toUpperCase()))}</small>`}</button>`).join('')}${off.map(r => `<span class="off">${whole(r.no)}</span>`).join('')}</div>` : ''}` +
     `<div class="btns">${rest.map(m => `<button class="mv ${['done', 'noBlock'].includes(m.type) ? 'quiet' : ''}" data-m="${esc(m.id)}">${esc(m.type === 'done' ? (p.chosen.length ? 'Confirm' : 'No effect') : m.text)}</button>`).join('')}<button class="mv quiet" data-peek>View field</button></div></div>`;
   if (v.attack) { const a = el('p' + v.attack.attacker), b = v.attack.target === 'player' ? secOf(1 - v.players.findIndex(x => x.area.some(y => y.uid === v.attack.attacker))) : el('p' + v.attack.target); if (a && b) arrow(a, b); }
 }
@@ -176,7 +176,7 @@ function log(e) {
   const me = e.p === v.me, w = (a, b) => me ? `You ${a}` : `Bot ${b}`, c = e.card && esc(C(e.card).name);
   const who = me ? 'Your' : "Bot's";
   const t = {
-    turn: () => `Turn ${e.turn}, ${me ? 'yours' : 'bot'}`, play: () => `${w('play', 'plays')} ${c}${e.cost ? ` for ${e.cost}` : ' for free'}.`, option: () => `${w('use', 'uses')} ${c} for ${e.cost}.`,
+    turn: () => `Turn ${e.turn}, ${me ? 'yours' : 'bot'}`, play: () => `${w('play', 'plays')} ${c}${e.breeding ? ' in the breeding area' : ''}${e.cost ? ` for ${e.cost}` : ' for free'}.`, option: () => `${w('use', 'uses')} ${c} for ${e.cost}.`,
     hatch: () => `${w('hatch', 'hatches')} ${c}.`, moveOut: () => `${who} ${nm(e.uid)} moves to the battle area.`, digivolve: () => `${who} ${nm(e.uid)} digivolves into ${c} for ${e.cost}.`,
     dna: () => `${who} ${e.from.map(nm).join(' and ')} DNA digivolve into ${c} for ${e.cost}.`, link: () => `${w('link', 'links')} ${c} to ${nm(e.uid)} for ${e.cost}.`, trashLink: () => `Link card ${c} leaves ${nm(e.uid)}.`, placeUnder: () => `${c} is placed under ${nm(e.uid)}.`, overflow: () => `${c} leaves play: Overflow costs ${me ? 'you' : 'the bot'} memory.`,
     attack: () => `${who} ${nm(e.uid)} attacks ${e.target === 'player' ? 'security' : nm(e.target)}.`, block: () => `${who} ${nm(e.uid)} blocks.`, battle: () => `${nm(e.a)} ${e.dpA} against ${nm(e.b)} ${e.dpB}.`,
