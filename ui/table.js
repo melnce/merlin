@@ -1,7 +1,8 @@
 // The table. It draws a View from engine/PROTOCOL.md and sends back a move id; it knows no rules.
 import { CARDS } from './cards.js';
-import { match, DECKS, SPOTS } from './match.js';
+import { match, DECKS, SPOTS, COVER } from './match.js';
 import { loadPacks, full, artOf } from './pics.js';
+import { world } from './world.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -35,7 +36,7 @@ const state = k => { const can = !busy && mine(k).length, tgt = selMoves().some(
 const KW = { CannotAttack: "Can't attack", CannotBlock: "Can't block", CannotUnsuspend: "Can't unsuspend", CannotSwitchTarget: 'Target locked' };
 const kws = p => p.keywords.length ? `<span class="kws">${p.keywords.slice(0, 2).map(x => `<span>${esc(KW[x] || x)}</span>`).join('')}</span>` : '';
 function permHtml(p) {
-  const k = 'p' + p.uid, c = C(p.top), more = p.under.length > 4 ? p.under.length - 3 : 0, show = more ? p.under.slice(0, 3) : p.under;
+  const k = 'p' + p.uid, c = C(p.top), more = p.under.length > 3 ? p.under.length - 2 : 0, show = more ? p.under.slice(0, 2) : p.under;
   return `<button class="perm ${p.kind} l${p.level || 0} ${p.suspended ? 'sus' : ''} ${state(k)}" style="${col(p.top)}" data-k="${k}" data-fl="${p.top.id}" aria-label="${esc(c.name)}${p.dp ? ', ' + p.dp + ' DP' : ''}${p.suspended ? ', suspended' : ''}">` +
     `<span class="face">${pic(p.top)}${p.securityAttack > 1 && p.kind === 'digimon' ? `<span class="chk" title="Checks ${p.securityAttack} security cards">${p.securityAttack}</span>` : ''}` +
     kws(p) + (p.dp !== null && p.kind === 'digimon' ? `<span class="dp ${p.dp > p.baseDp ? 'up' : p.dp < p.baseDp ? 'down' : ''}">${p.dp}</span>` : '') + `<span class="bar ${c.name.length > 11 ? 'long' : ''}">${p.level ? `<i>${p.level}</i>` : ''}<span>${esc(c.name)}</span></span></span>` +
@@ -50,22 +51,16 @@ function digivice(p, opp) {
 function halfHtml(s) {
   const p = v.players[s], opp = s !== v.me, n = p.security.count, hit = opp && (selMoves().some(m => m.target === 'player') || direct('player')), last = p.trash.at(-1);
   const area = [...p.area.filter(x => x.kind === 'digimon'), ...p.area.filter(x => x.kind !== 'digimon')];
-  const wall = `<button class="wall ${hit ? 'target' : ''} ${hit && !n ? 'open' : ''}" data-k="${opp ? 'player' : 'mysec'}" aria-label="${opp ? "Bot's" : 'Your'} security, ${n} cards">${opp ? '<span class="who">Bot</span>' : ''}<b>${n}</b><span class="cap">Security</span><span class="plates">${Array.from({ length: Math.max(5, n) }, (_, i) => { const up = p.security.faceUp.find(f => n - 1 - f.index === i); return `<i class="${i < n ? '' : 'gone'} ${up ? 'up' : ''}" ${up ? `title="${esc(C(up.card).name)}"` : ''}></i>`; }).join('')}</span>${opp ? `<span class="mini" title="Cards in the bot's hand">${'<i class="back"></i>'.repeat(Math.min(p.handCount, 10))}</span><b title="Cards in the bot's hand">${p.handCount}</b>` : ''}</button>`;
+  const wall = `<button class="wall ${hit ? 'target' : ''} ${hit && !n ? 'open' : ''}" data-k="${opp ? 'player' : 'mysec'}" aria-label="${opp ? "Bot's" : 'Your'} security, ${n} cards"><span class="ava"><img src="${artOf(game.faces[s])}" alt=""></span><b>${n}</b><span class="cap">Security</span><span class="plates">${Array.from({ length: Math.max(5, n) }, (_, i) => { const up = p.security.faceUp.find(f => n - 1 - f.index === i); return `<i class="${i < n ? '' : 'gone'} ${up ? 'up' : ''}" ${up ? `title="${esc(C(up.card).name)}"` : ''}></i>`; }).join('')}</span>${opp ? `<span class="mini" title="Cards in the bot's hand">${Array.from({ length: Math.min(p.handCount, 10) }, (_, i, a) => `<i class="back" style="--i:${i};--m:${(Math.min(p.handCount, 10) - 1) / 2}"></i>`).join('')}</span><b title="Cards in the bot's hand">${p.handCount}</b>` : ''}</button>`;
   const field = digivice(p, opp) + `<div class="area ${!opp && selMoves().some(m => spot(m) === 'area') ? 'target' : ''}" ${opp ? '' : 'data-k="area"'}>${area.map(permHtml).join('')}</div>` +
     `<div class="piles"><div><div class="pl back" data-deck><b>${p.deckCount}</b></div><span class="cap">Deck</span></div><div><button class="pl ${last ? '' : 'empty'}" data-trash="${s}" aria-label="Trash, ${p.trash.length} cards">${last ? pic(last) : ''}<b>${p.trash.length}</b></button><span class="cap">Trash</span></div></div>`;
-  return land(s) + (opp ? wall + field : field + wall);
-}
-// The land: poles, islands and a mountain of the digital world, breaking into squares towards the gauge.
-function land(s) {
-  const up = s === v.me, sq = Array.from({ length: 90 }, (_, i) => { const a = (i * 137.5 + s * 61) % 1000, d = (i * i * 7.3) % 1, y = Math.pow(d, 2) * 95, z = 7 + (i % 4) * 5 * (1 - d); return `<rect x="${a | 0}" y="${(up ? y : 300 - y - z) | 0}" width="${z | 0}" height="${z | 0}"/>`; }).join('');
-  const pole = (x, y, h, r) => `<g transform="translate(${x} ${y}) rotate(${r})"><path d="M-3 0h6v${-h}h-6zM-22 ${-h + 10}h44v5h-44zM-16 ${-h + 24}h32v4h-32z"/></g>`;
-  return `<svg class="land" viewBox="0 0 1000 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="var(--f3)" opacity=".42"><path d="M560 300L640 190L662 200L700 96L716 120L738 60L760 130L778 112L820 206L846 192L930 300Z"/><path d="M0 300V250Q120 210 250 252T520 262T760 250T1000 240V300Z"/>${pole(120, 250, 130, -5)}${pole(255, 262, 104, 4)}${pole(376, 268, 80, -3)}<path d="M104 132Q190 190 248 170Q320 214 374 200M132 130Q200 184 262 168" fill="none" stroke="var(--f3)" stroke-width="2"/><path d="M420 96h120l-22 20h-14l-16 22l-20-16l-22 6z"/></g><g fill="var(--dark)" opacity=".55">${sq}</g></svg>`;
+  return opp ? wall + field : field + wall;
 }
 function handHtml() {
   const h = v.players[v.me].hand || [];
-  return h.map(r => {
+  return h.map((r, i) => {
     const c = C(r), k = 'c' + r.id, can = !busy && mine(k).length, e = c.evoCosts?.[0];
-    return `<button class="hc ${sel === k ? 'sel' : can && !sel ? 'can' : ''} ${can || busy || v.active !== v.me || v.phase !== 'main' ? '' : 'no'}" style="--n:${h.length};${col(r)}" data-k="${k}" data-fl="${r.id}" aria-label="${esc(c.name)}">${pic(r)}` +
+    return `<button class="hc ${sel === k ? 'sel' : can && !sel ? 'can' : ''} ${can || busy || v.active !== v.me || v.phase !== 'main' ? '' : 'no'} ${c.level >= 6 ? 'hi' : ''}" style="--n:${h.length};--i:${i};${col(r)}" data-k="${k}" data-fl="${r.id}" aria-label="${esc(c.name)}">${pic(r)}` +
       (c.playCost !== undefined ? `<span class="cost">${c.playCost}</span>` : '') + (e ? `<span class="evo" title="Digivolve cost">${e.memoryCost}</span>` : '') +
       `<span class="dp">${c.dp || c.kinds[0]}</span><span class="bar ${c.name.length > 11 ? 'long' : ''}">${c.level ? `<i>${c.level}</i>` : ''}<span>${esc(c.name)}</span></span></button>`;
   }).join('');
@@ -103,7 +98,7 @@ function draw(flip = false) {
   $('half0').classList.toggle('idle', v.active !== v.me); $('half1').classList.toggle('idle', v.active === v.me);
   gauge(); detail(); ask();
   const loose = busy || asking() ? [] : v.moves.filter(m => key(m) === null && m.type !== 'hatch');
-  $('acts').innerHTML = loose.map(m => `<button data-m="${esc(m.id)}" class="${['pass', 'skip', 'mulligan'].includes(m.type) ? 'quiet' : ''}">${esc({ skip: 'Skip breeding', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text)}</button>`).join('');
+  $('acts').innerHTML = loose.map(m => `<button data-m="${esc(m.id)}" class="${['pass', 'skip', 'mulligan'].includes(m.type) ? 'quiet' : ''}">${esc({ skip: 'Skip', keep: 'Keep', mulligan: 'New hand', pass: 'Pass turn' }[m.type] || m.text)}</button>`).join('');
   $('undo').disabled = busy || !game.canUndo?.();
   if (flip && !calm) document.querySelectorAll('[data-fl]').forEach(e => {
     const b = e.getBoundingClientRect(), half = e.closest('#half1') ? 'half1' : 'half0';
@@ -148,7 +143,7 @@ function detail(trashOf, list) {
   $('side').classList.toggle('open', !!sel && (held || loose) || $('side').classList.contains('log'));
   if (!p) { box.innerHTML = ''; return; }
   const c = C(p.top), e = c.evoCosts?.[0], ms = sel && !busy ? mine(sel) : [];
-  box.innerHTML = `<button id="x" aria-label="Close">✕</button><div class="top"><div>${whole(p.top.no)}</div><div><h2>${esc(c.name)}</h2><div class="facts">${[c.level && 'Level ' + c.level, ...(c.types || [])].filter(Boolean).join(', ') || c.kinds[0]}${p.dp || c.dp ? `<b>${p.dp || c.dp} DP</b>` : ''}${p.baseDp && p.dp !== p.baseDp ? `<span>${p.baseDp} printed</span><br>` : ''}${p.securityAttack > 1 ? `Checks ${p.securityAttack} security cards<br>` : ''}${c.playCost !== undefined ? `Play cost ${c.playCost}<br>` : ''}${e ? `Digivolve ${e.memoryCost} from ${e.color.toLowerCase()} level ${e.level}` : ''}</div></div></div>` +
+  box.innerHTML = `<button id="x" aria-label="Close">✕</button><div class="top"><div>${whole(p.top.no)}</div><div><h2>${esc(c.name)}</h2><div class="facts">${[c.level && 'Level ' + c.level, ...(c.types || [])].filter(Boolean).join(', ') || c.kinds[0]}<br>${p.dp || c.dp ? `<b>${p.dp || c.dp} DP</b>` : ''}${p.baseDp && p.dp !== p.baseDp ? `<span>${p.baseDp} printed</span><br>` : ''}${p.securityAttack > 1 ? `Checks ${p.securityAttack} security cards<br>` : ''}${c.playCost !== undefined ? `Play cost ${c.playCost}<br>` : ''}${e ? `Digivolve ${e.memoryCost} from ${e.color.toLowerCase()} level ${e.level}` : ''}</div></div></div>` +
     (ms.length ? `<div class="mvs">${ms.map(m => `<button class="mv" data-m="${esc(m.id)}"><span>${esc(m.text)}${m.type === 'option' && ms.some(x => x.type === 'play') ? ' as an Option' : ''}</span><span>${m.cost !== undefined && ['play', 'option', 'digivolve', 'dna', 'link'].includes(m.type) ? 'Cost ' + m.cost : ''}</span></button>`).join('')}</div>` : '') +
     (p.keywords?.length ? `<p>${p.keywords.map(x => `<span class="k w">${esc(KW[x] || x)}</span>`).join(' ')}</p>` : '') + (c.effectText ? `<p>${rules(c.effectText)}</p>` : '') + (c.inheritedEffectText ? `<h3>Inherited effect</h3><p>${rules(c.inheritedEffectText)}</p>` : '') + (c.securityEffectText ? `<p>${rules(c.securityEffectText)}</p>` : '') +
     (c.optionEffect ? `<h3>As an Option</h3><p>${rules(c.optionEffect)}</p>` : '') + (c.linkEffect ? `<h3>When linked</h3><p>${rules(c.linkRequirement || '')} ${c.linkDp ? `+${c.linkDp} DP. ` : ''}${rules(c.linkEffect)}</p>` : '') +
@@ -310,7 +305,7 @@ async function run(steps) {
   if (v.moves.length === 1 && v.moves[0].type === 'skip') return act(v.moves[0].id);   // nothing to breed: straight to the main phase
   if (innerWidth > 1080) { const me = v.players[v.me], first = me.area[0]; peek = first ? 'p' + first.uid : me.hand?.length ? 'c' + me.hand[0].id : null; }
   draw();
-  if (v.winner !== null) stage(`<p class="big">${v.winner === v.me ? 'You win' : 'The bot wins'}</p><button class="mv" style="width:auto" id="again">Play again</button>`);
+  if (v.winner !== null) stage(`<img class="win" src="${artOf(game.faces[v.winner])}" alt=""><p class="big">${v.winner === v.me ? 'You win' : 'The bot wins'}</p><button class="mv" style="width:auto" id="again">Play again</button><button class="mv quiet" style="width:auto" id="decks2">Change decks</button>`);
 }
 
 // ---------- input ----------
@@ -377,20 +372,21 @@ document.addEventListener('click', e => {
   if (asked) { asked = null; sel = null; return draw(); }
   if (e.target.closest('#x')) { sel = peek = null; held = false; $('side').className = ''; return draw(); }
   if (e.target.closest('#again')) return load(last);
+  if (e.target.closest('#decks2')) return home();
   const t = e.target.closest('[data-trash]');
   if (t && !busy) { sel = null; draw(); return detail(+t.dataset.trash); }
   const k = e.target.closest('#board [data-k]');
-  if (k) pick(k.dataset.k); else if (e.target.closest('#board') && sel && !busy) { sel = null; draw(); }
+  if (k) pick(k.dataset.k); else if (v && e.target.closest('#board') && sel && !busy) { sel = null; draw(); }
 });
 document.addEventListener('pointerover', e => {
-  if (busy || e.pointerType !== 'mouse' || drag) return;
+  if (!v || busy || e.pointerType !== 'mouse' || drag) return;
   const b = e.target.closest('[data-m]');
   if (b) return gauge(v.moves.find(m => m.id === b.dataset.m));
   const k = e.target.closest('#board [data-k]')?.dataset.k;
   if (sel) return gauge(selMoves().find(m => hits(m, k)));
   if (k && k !== peek && find(k) && innerWidth > 1080) { peek = k; detail(); }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !busy) { sel = null; $('side').className = ''; draw(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && v && !busy) { sel = null; $('side').className = ''; draw(); } });
 $('undo').onclick = () => { game.undo(); $('arrow').innerHTML = ''; sel = null; v = game.view(); stage(''); draw(true); $('log').insertAdjacentHTML('beforeend', '<li>You take the last move back.</li>'); };
 $('logBtn').onclick = () => { const s = $('side'), on = s.classList.contains('log'); sel = null; s.className = on ? '' : 'open log'; $('logBox').scrollTop = 1e6; };
 $('undo').title = 'Take back your last move';
@@ -405,19 +401,28 @@ async function load(how) {
   stage(''); v = game.view(); sel = peek = null; for (const k in names) delete names[k];
   $('half0').className = `half me ${tint(v.me)}`; $('half1').className = `half opp ${tint(1 - v.me)} ${game.colors[0] === game.colors[1] ? 'mirror' : ''}`;
   $('log').innerHTML = how.spot ? `<li class="t">Turn ${v.turn}, yours</li>` : '';
-  $('spots').value = how.spot || ''; document.body.classList.toggle('inspot', !!how.spot);
+  world(game.colors[1 - v.me], game.colors[v.me]);
   run(game.begin());
 }
-const deckName = d => d.startsWith('ST') ? `${d} ${DECKS[d].name}` : DECKS[d].name;
-for (const [id, d] of [['deck0', 'ST1'], ['deck1', 'ST2']]) {
-  const opts = f => Object.keys(DECKS).filter(f).map(k => `<option value="${k}">${esc(deckName(k))}</option>`).join('');
-  $(id).innerHTML = `<optgroup label="Tournament decks">${opts(k => !k.startsWith('ST'))}</optgroup><optgroup label="Starter decks">${opts(k => k.startsWith('ST'))}</optgroup>`;
-  const was = store.get(id, d); $(id).value = DECKS[was] ? was : d; $(id).onchange = () => store.set(id, $(id).value);
+// Choosing decks: two partners face to face. Tap a side, then a deck for it.
+const deckName = d => DECKS[d].name, picked = [['deck0', 'ST1'], ['deck1', 'ST2']].map(([k, d]) => DECKS[store.get(k, d)] ? store.get(k, d) : d);
+let pickFor = 0;
+function home() {
+  const face = d => artOf(COVER[d]), tone = d => 'c-' + CARDS[COVER[d]].colors[0].toLowerCase();
+  $('duel').innerHTML = picked.map((d, i) => `<button class="hero ${tone(d)} ${pickFor === i ? 'on' : ''}" data-side="${i}" aria-pressed="${pickFor === i}"><img src="${face(d)}" alt=""><span><small>${i ? 'The bot plays' : 'You play'}</small>${esc(deckName(d))}</span></button>`).join('') +
+    `<div class="go"><button class="mv" id="start">Start game</button><div class="spots">${Object.entries(SPOTS).map(([k, s]) => `<button data-spot="${k}">Practise: ${esc(s.name)}</button>`).join('')}</div></div>`;
+  const x = $('decks').scrollLeft;
+  $('decks').innerHTML = Object.keys(DECKS).sort((a, b) => a.startsWith('ST') - b.startsWith('ST')).map(d => `<button class="dk ${tone(d)} ${picked[pickFor] === d ? 'on' : ''}" data-deckid="${d}"><img src="${face(d)}" alt=""><b>${esc(deckName(d))}</b></button>`).join('');
+  $('decks').scrollLeft = x; $('home').hidden = false;
 }
-$('spots').innerHTML = '<option value="">Practice spot</option>' + Object.entries(SPOTS).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');
-$('spots').onchange = () => $('spots').value && load({ spot: $('spots').value });
-$('new').onclick = () => load({ decks: [$('deck0').value, $('deck1').value] });
-const pace = () => { speed = store.get('speed', '1') === '2' ? 2 : 1; document.body.style.setProperty('--sp', speed); $('speed').textContent = speed === 2 ? 'Fast' : 'Normal speed'; };
+$('home').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.side) pickFor = +b.dataset.side; else if (b.dataset.deckid) { picked[pickFor] = b.dataset.deckid; store.set('deck' + pickFor, b.dataset.deckid); }
+  else { $('home').hidden = true; return load(b.dataset.spot ? { spot: b.dataset.spot } : { decks: [...picked] }); }
+  home();
+};
+$('menu').onclick = home;
+const pace = () => { speed = store.get('speed', '1') === '2' ? 2 : 1; document.body.style.setProperty('--sp', speed); $('speed').textContent = speed === 2 ? 'Fast' : 'Normal'; };
 $('speed').onclick = () => { store.set('speed', speed === 2 ? '1' : '2'); pace(); }; pace();
 window.report = () => game.report();      // seed, decks and moves, for replaying a bug
-load({ decks: [$('deck0').value, $('deck1').value] });
+loadPacks(['COVERS'], [], () => {}).then(home);

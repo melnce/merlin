@@ -2,6 +2,8 @@
 import { createGame, createPosition, view, act, eventsSince, botMove, DECKS } from './engine.js';
 import { CARDS } from './cards.js';
 export { DECKS };
+// The Digimon that stands for each deck.
+export const COVER = { ST1: 'ST1-11', ST2: 'ST2-11', ST3: 'ST3-11', ST4: 'ST4-13', ST5: 'ST5-13', ST6: 'ST6-12', ST7: 'ST7-09', ST8: 'ST8-10', BEELSTAR: 'BT25-085', EXAMON: 'EX13-045', ALPHAMON: 'EX13-060', JUPITER: 'BT24-101', BRAVES: 'EX12-076' };
 const many = (...xs) => xs.flatMap(([no, n]) => Array(n).fill(no));
 const redDeck = many(['ST1-04', 1], ['ST1-02', 3], ['ST1-08', 3], ['ST1-03', 2], ['ST1-06', 3], ['ST1-09', 2], ['ST1-12', 2], ['ST1-14', 3], ['ST1-13', 2], ['ST1-05', 2], ['ST1-10', 1]);
 const blueDeck = many(['ST2-04', 2], ['ST2-02', 3], ['ST2-09', 3], ['ST2-03', 2], ['ST2-07', 3], ['ST2-08', 2], ['ST2-14', 3], ['ST2-13', 2], ['ST2-05', 2], ['ST2-10', 1]);
@@ -26,7 +28,7 @@ export function match({ spot, decks, seed = Math.floor(Math.random() * 1e9) }) {
   function step() { const v = view(g, 0), events = eventsSince(g, 0, seen); seen = v.eventNo; return { events, view: v }; }
   function* bot() { while (g && view(g, 0).winner === null && view(g, 0).toAct === 1) { const m = botMove(g, 'search'); played.push(m); act(g, m); yield step(); } }
   return {
-    colors: lists.map(colour), packs: packs(decks, lists), cards: [...new Set(lists.flat())], view: () => view(g, 0),
+    colors: lists.map(colour), faces: (decks || ['ST1', 'ST2']).map(d => COVER[d]), packs: packs(decks, lists), cards: [...new Set(lists.flat())], view: () => view(g, 0),
     *begin() { yield step(); yield* bot(); },
     *act(id) {
       if (view(g, 0).moves.length > 1) past.push({ g: structuredClone(g), seen, n: played.length });

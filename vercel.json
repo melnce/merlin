@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm install --no-save sharp@0.34 bun@1",
+  "buildCommand": "PATH=\"$PWD/node_modules/.bin:$PATH\" node ui/build-site.mjs",
+  "outputDirectory": "site"
+}
