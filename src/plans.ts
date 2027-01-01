@@ -1,6 +1,6 @@
 /** Game plans for the tournament decks, written by hand: which cards matter where, and what the deck tries to build.
  *  They only steer the bot's guesses. The search still plays every move out before it picks one.
- *  Examon's plan is a guess from its cards, the others follow how strong players pilot the decks. */
+ *  They follow how strong players pilot the decks. */
 import type { Game, Mv, Perm, Seat } from './types.ts'
 import { CARD_LIST, def, perm, topCard } from './core.ts'
 
@@ -42,9 +42,9 @@ const beelstar: Plan = {
   },
 }
 
-// ---------- Examon: a green and a blue piece that stay back until they DNA digivolve ----------
-const GREEN = ['BT20-042', 'EX13-041', 'EX13-044'], BLUE = ['EX13-021', 'EX13-024', 'EX3-024'], EXAMON = ['EX13-045', 'BT23-047']
-const ready = (g: Game, me: Seat) => { const a = inPlay(g, me, ...GREEN), b = inPlay(g, me, ...BLUE); return a.length && b.length ? [...a, ...b] : null }
+// ---------- Examon: a Coredramon attacks, pieces come in and climb during the attack, and at the end of the turn they DNA digivolve ----------
+const GREEN = ['BT20-042', 'EX13-041', 'EX13-044'], BLUE = ['EX13-021', 'EX13-024', 'EX3-024'], EXAMON = ['EX13-045', 'BT23-047'], CORES = ['EX13-018', 'EX13-039']
+const FUSES = ['EX13-008', 'BT21-046'], BEBY = 'EX13-005'      // as digivolution cards: DNA digivolve at the end of the turn, and play a piece while attacking
 const examon: Plan = {
   name: 'Examon',
   cards: [...EXAMON, 'BT20-042', 'EX13-021', 'EX13-018', 'EX13-039', 'BT21-046', 'EX13-008', 'EX3-037', 'EX13-024'],
@@ -55,8 +55,11 @@ const examon: Plan = {
     return a && b ? (holds(g, g.pl[me].hand, ...EXAMON) ? 4 : 1.5) : 0
   },
   move: (g, m, me) => {
-    const r = holds(g, g.pl[me].hand, ...EXAMON) ? ready(g, me) : null
-    if (m.t === 'attack') return r?.some(p => p.uid === m.u) ? -8 : 0
+    const hand = g.pl[me].hand, late = (u: number) => { const x = perm(g, u); return x && !x.suspended && x.entered !== g.turn && buried(g, x, ...FUSES) }
+    if (m.t === 'attack') {
+      const x = perm(g, m.u)!, climbs = CORES.includes(topNo(g, x)) && buried(g, x, BEBY) && holds(g, hand, ...GREEN, ...BLUE)
+      return climbs ? 4 : holds(g, hand, ...EXAMON) && late(m.u) && inPlay(g, me, ...GREEN).length && inPlay(g, me, ...BLUE).length ? 3 : 0
+    }
     if (m.t === 'evo') { const n = no(g, m.c); return (GREEN.includes(n) && !inPlay(g, me, ...GREEN).length) || (BLUE.includes(n) && !inPlay(g, me, ...BLUE).length) ? 2 : 0 }
     return 0
   },
