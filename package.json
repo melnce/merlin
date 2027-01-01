@@ -1,0 +1,17 @@
+{
+  "name": "merlin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p .",
+    "fuzz": "node tools/fuzz.ts",
+    "arena": "node tools/arena.ts",
+    "build": "bun build src/index.ts --target=browser --minify --outfile=dist/engine.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "5.9"
+  }
+}
