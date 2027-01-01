@@ -1,7 +1,7 @@
 /** Filters, conditions and counts from the card data, turned into functions. Anything not understood throws, so a card is never half right. */
 import { KW, KX } from './types.ts'
 import type { CardDef, Game, KwName, Perm, Seat } from './types.ts'
-import { CARD_LIST, def, dpOf, has, opp, perm, permOrRaise, stats, topCard, topDef } from './core.ts'
+import { CARD_LIST, attackOf, def, dpOf, has, opp, perm, permOrRaise, stats, topCard, topDef } from './core.ts'
 import type { Ctx } from './core.ts'
 
 export class Unsupported extends Error {}
@@ -27,20 +27,23 @@ const KEYWORDS: Record<string, KwName> = {
   Alliance: 'alliance', Evade: 'evade', Barrier: 'barrier', Fortitude: 'fortitude', 'Armor Purge': 'armorPurge', Collision: 'collision',
   Vortex: 'vortex', Scapegoat: 'scapegoat', IceClad: 'iceclad',
 }
-const KEYWORDS2: Record<string, number> = { Execute: KX.execute, Ascension: KX.ascension, Decode: KX.decode }
+const KEYWORDS2: Record<string, number> = { Execute: KX.execute, Ascension: KX.ascension, Decode: KX.decode, Engage: KX.engage, Partition: KX.partition, Fragment: KX.fragment, Succession: KX.succession }
 export const keywordBit = (k: string): number => KEYWORDS[k] ? KW[KEYWORDS[k]] : KEYWORDS2[k] ?? no('keyword ' + k)
 
 // ---------- cards ----------
 
 const lower = (a: string[]) => a.map(s => s.toLowerCase())
-const allTraits = (d: CardDef) => [...d.traits, ...d.form, ...d.attribute]
+/** x in lower case. [Rule] names count too. */
+export const nameIs = (d: CardDef, x: string) => d.name.toLowerCase() === x || !!d.aka?.some(a => a.toLowerCase() === x)
+export const nameHas = (d: CardDef, x: string) => (d.name.toLowerCase().includes(x) && !d.notName?.some(a => a.toLowerCase() === x)) || !!d.aka?.some(a => a.toLowerCase().includes(x)) || !!d.nameHas?.some(a => a.toLowerCase().includes(x))
+export const allTraits = (d: CardDef) => [...d.traits, ...d.form, ...d.attribute]
 type Ref = { tokens: string[]; match: string; negate?: boolean; orPrevious?: boolean }
 function refPred(r: Ref): CardPred {
   only(r, ['tokens', 'match', 'negate', 'orPrevious'], 'nameOrTrait')
   const t = lower(r.tokens)
-  const name = (d: CardDef) => t.some(x => d.name.toLowerCase().includes(x)), trait = (d: CardDef) => lower(allTraits(d)).some(y => t.includes(y))
+  const name = (d: CardDef) => t.some(x => nameHas(d, x)), trait = (d: CardDef) => lower(allTraits(d)).some(y => t.includes(y))
   const f: CardPred =
-    r.match === 'name' ? name : r.match === 'nameExact' ? d => t.includes(d.name.toLowerCase()) : r.match === 'trait' ? trait :
+    r.match === 'name' ? name : r.match === 'nameExact' ? d => t.some(x => nameIs(d, x)) : r.match === 'trait' ? trait :
     r.match === 'text' || r.match === 'any' ? d => name(d) || lower(allTraits(d)).some(y => t.some(x => y.includes(x))) || r.tokens.some(x => d.txt?.includes(x)) :
     r.match === 'traitContains' ? d => lower(allTraits(d)).some(y => t.some(x => y.includes(x))) : no('match ' + r.match)
   return r.negate ? d => !f(d) : f
@@ -67,7 +70,7 @@ const CARD: Record<string, (v: any) => CardPred> = {
   dpAtMost: (v: number) => d => d.dp !== null && d.dp <= v,
   nameOrTrait: refs,
   excludeNameOrTrait: (v: Ref[]) => { const f = refs(v); return d => !f(d) },
-  excludeNames: (v: string[]) => d => !v.some(n => d.name.toLowerCase().includes(n.toLowerCase())),
+  excludeNames: (v: string[]) => d => !v.some(n => nameHas(d, n.toLowerCase())),
   traits: (v: string[]) => refPred({ tokens: v, match: 'trait' }),
   trait: (v: string | string[]) => refPred({ tokens: [v].flat(), match: 'trait' }),
   traitContains: (v: string[]) => refPred({ tokens: v, match: 'traitContains' }),
@@ -75,7 +78,7 @@ const CARD: Record<string, (v: any) => CardPred> = {
   excludeToken: () => () => true,                 // there are no tokens yet
   hasInheritedEffects: (v: boolean) => d => !!d.inh === v,
 }
-const IGNORED = new Set(['controller', 'controllerDefault', 'zone', 'position'])
+const IGNORED = new Set(['controller', 'controllerDefault', 'zone', 'position', 'printedTextOnly'])   // only printed text is looked at anyway
 
 /** For cards outside the battle area. Here "dp" is the printed DP. */
 export function cardFilter(f: Ir): CardPred {
@@ -111,7 +114,7 @@ export function permFilter(f: Ir, binds?: Binds): PermFilter {
   let late = false, pool: PermFilter['pool']
   for (const k in f) {
     const v = f[k]
-    if (v === undefined || k === 'controller' || k === 'controllerDefault') continue
+    if (v === undefined || k === 'controller' || k === 'controllerDefault' || k === 'printedTextOnly') continue
     switch (k) {
       case 'zone': if (v !== 'battleArea') no('permanent zone ' + v); break
       case 'kind': { const ks = (v as string[]).map(x => KINDP[x] ?? no('kind ' + x)); all.push((_, t) => ks.includes(t.kind)); break }
@@ -127,10 +130,18 @@ export function permFilter(f: Ir, binds?: Binds): PermFilter {
       case 'digivolutionCardsAtLeast': all.push((_, t) => under(t) >= v); break
       case 'digivolutionCardsCompareToSource': all.push((g, t, x) => { const me = perm(g, x.u); return !!me && cmp(v, under(t), under(me)) }); break
       case 'digivolutionStackKind': { const ks = (v as string[]).map(x => KIND[x] ?? no('kind ' + x)); all.push((g, t) => t.stack.slice(0, -1).some(c => ks.includes(def(g, c).kind))); break }
-      case 'digivolutionStackNameOrTrait': { const r = refs(v); all.push((g, t) => t.stack.slice(0, -1).some(c => r(def(g, c)))); break }
+      case 'digivolutionStackNameOrTrait': {
+        if (v.some((r: Ref) => r.negate)) { const r = refs(v.map((q: Ref) => (q.negate ? { ...q, negate: undefined } : no('digivolution cards with and without')))); all.push((g, t) => !t.stack.slice(0, -1).some(c => r(def(g, c)))); break }   // has none
+        const r = refs(v); all.push((g, t) => t.stack.slice(0, -1).some(c => r(def(g, c)))); break }
       case 'dp':
         late = true
         if (v.relativeToSource) { only(v, ['op', 'relativeToSource'], 'dp'); all.push((g, t, x) => { const me = perm(g, x.u); return !!me && t.kind === 'D' && cmp(v.op, dpOf(g, t), dpOf(g, me)) }) }
+        else if (v.relativeToFilter) {             // "as much DP as 1 of your Digimon or less"
+          only(v, ['op', 'relativeToFilter'], 'dp')
+          const q = permFilter(v.relativeToFilter, binds)
+          if (v.op !== 'lte' || q.pool) no('dp compared to others')
+          all.push((g, t, x, a) => t.kind === 'D' && matching(g, q, x, a).some(y => y.kind === 'D' && dpOf(g, t) <= dpOf(g, y)))
+        }
         else { only(v, ['op', 'value'], 'dp'); all.push((g, t) => t.kind === 'D' && cmp(v.op, dpOf(g, t), v.value)) }
         break
       case 'keywords': { late = true; const bits = (v as string[]).map(keywordBit); all.push((g, t) => bits.every(b => has(g, t, b))); break }
@@ -203,7 +214,7 @@ export function scaling(s: Ir | undefined, binds?: Binds): Num {
     }
     case 'security': { only(f, ['controller', 'controllerDefault', 'zone'], 'scaling filter'); const c = f.controller ?? f.controllerDefault ?? 'mine'; n = (g, x) => seats(c, x.p).reduce<number>((a, q) => a + g.pl[q].sec.length, 0); break }
     case 'trash': { const c = f.controller ?? f.controllerDefault ?? 'mine', p = cardFilter(f); n = (g, x) => seats(c, x.p).reduce<number>((a, q) => a + g.pl[q].trash.filter(i => p(def(g, i))).length, 0); break }
-    case 'memory': n = (g, x) => Math.max(0, x.p === g.tp ? g.mem : -g.mem); break
+    case 'memory': { only(f, ['controller'], 'scaling filter'); const foe = f.controller === 'opponent'; n = (g, x) => Math.max(0, mem(g, foe ? opp(x.p) : x.p)); break }
     case 'deletedThisEffect': n = (_g, _x, v) => v?.gone?.length ?? 0; break
     case 'namedCount': { const key = binds?.get(s.countSource) ?? no('unknown count'); n = (_g, _x, v) => v?.[key]?.[0] ?? 0; break }
     default: no('scaling by ' + s.unit)
@@ -278,6 +289,8 @@ export function condition(c: Ir, binds?: Binds): Cond {
     case 'totalSecurityCount': ok('op', 'value'); return g => cmp(c.op, g.pl[0].sec.length + g.pl[1].sec.length, c.value)
     case 'securityCompare': ok('op'); return (g, x) => cmp(c.op, g.pl[x.p].sec.length, g.pl[opp(x.p)].sec.length)
     case 'handCompare': ok('op'); return (g, x) => cmp(c.op, g.pl[x.p].hand.length, g.pl[opp(x.p)].hand.length)
+    case 'isDnaDigivolving': ok(); return (_g, x) => !!x.ev.dna
+    case 'duringAttack': ok(); return g => !!attackOf(g)
     case 'isYourTurn': ok(); return (g, x) => g.tp === x.p
     case 'isOpponentsTurn': ok(); return (g, x) => g.tp !== x.p
     case 'selfDigivolutionCountAtLeast': ok('value'); return (g, x) => underCards(g, x).length >= c.value
@@ -292,7 +305,8 @@ export function condition(c: Ir, binds?: Binds): Cond {
     case 'selfDpAtLeast': ok('value'); seen.late = true; return (g, x) => { const p = perm(g, x.u); return !!p && dpOf(g, p) >= c.value }
     case 'selfColorCount': ok('op', 'value'); return (g, x) => { const p = self(g, x); return !!p && cmp(c.op ?? 'gte', topDef(g, p).colors.length, c.value) }
     case 'selfHasTrait': case 'selfHasName': {
-      ok('filter', 'nameOrTrait')
+      ok('filter', 'nameOrTrait', 'names')
+      if (c.names) { const l = lower(c.names); return (g, x) => { const p = self(g, x); return !!p && l.some(t => nameIs(topDef(g, p), t)) } }   // "if this Digimon is [X]"
       const r = refs(c.nameOrTrait ?? c.filter?.nameOrTrait ?? no(c.kind))
       if (c.filter) only(c.filter, ['nameOrTrait'], c.kind + ' filter')
       return (g, x) => { const p = self(g, x); return !!p && r(topDef(g, p)) }
@@ -300,7 +314,7 @@ export function condition(c: Ir, binds?: Binds): Cond {
     case 'selfHasNameContaining': {
       ok('names', 'excludeNames')
       const a = lower(c.names), b = lower(c.excludeNames ?? [])
-      return (g, x) => { const p = self(g, x), n = p && topDef(g, p).name.toLowerCase(); return !!n && a.some(t => n.includes(t)) && !b.some(t => n.includes(t)) }
+      return (g, x) => { const p = self(g, x), d = p && topDef(g, p); return !!d && a.some(t => nameHas(d, t)) && !b.some(t => nameHas(d, t)) }
     }
     case 'selfDigivolutionStackHasTrait': case 'selfDigivolutionStackMatchesFilter': case 'selfHasInDigivolutionCards': case 'selfLacksInDigivolutionCards': case 'selfDigivolutionStackCountAtLeast': {
       ok('filter', 'nameOrTrait', 'count')
@@ -328,7 +342,7 @@ export function condition(c: Ir, binds?: Binds): Cond {
       ok('removalCause')
       return (_g, x) => c.removalCause === 'byBattle' ? x.ev.cause === 'battle' : c.removalCause === 'byEffect' ? x.ev.cause === 'effect' : x.ev.cause === 'zero'
     }
-    case 'ifThisEffectActed': ok(); return (_g, _x, v) => !!v?.acted?.[0]
+    case 'ifThisEffectActed': case 'ifThisEffectDigivolved': ok(); return (_g, _x, v) => !!v?.acted?.[0]
     case 'ifThisEffectDidNotAct': ok(); return (_g, _x, v) => !v?.acted?.[0]
     case 'ifThisEffectDidNotDelete': ok(); return (_g, _x, v) => !v?.gone?.length
     case 'bindingExists': { ok('ref'); const k = binds?.get(c.ref) ?? no('unknown binding'); return (_g, _x, v) => !!v?.[k]?.length }

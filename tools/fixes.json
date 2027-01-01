@@ -1,0 +1,20 @@
+{
+"AD1-011":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"color":"Blue","level":4},{"color":"Green","level":4}]}]},
+"EX13-013":{"replace":[["{\"trigger\":\"EndOfYourTurn\",\"actions\":[{\"kind\":\"Attack\",\"target\":{\"filter\":{\"isSelfRef\":true},\"count\":1,\"isSelf\":true},\"optional\":true}]},",""]]},
+"BT16-018":{"keywords":[{"keyword":"Raid"}]},
+"BT20-016":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"color":"Red","level":4},{"color":"Purple","level":4}]}]},
+"BT20-045":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"color":"Green","level":6},{"color":"Blue","level":6}]}]},
+"BT20-060":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"color":"Black","level":6},{"colors":["Yellow","Red"],"level":6}]}]},
+"BT20-076":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"color":"Purple","level":5},{"color":"Red","level":5}]}]},
+"BT21-039":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"colors":["Blue","Yellow"],"level":5},{"colors":["Green","Red"],"level":5}]}]},
+"BT26-008":{"digivolutionRequirement":[{"level":2,"traits":["Shambala","TS"],"cost":0,"isAlternate":true}]},
+"BT26-009":{"digivolutionRequirement":[{"level":2,"traits":["TS"],"cost":0,"isAlternate":true}]},
+"BT26-011":{"digivolutionRequirement":[{"level":3,"traits":["TS"],"cost":2,"isAlternate":true}]},
+"BT26-013":{"digivolutionRequirement":[{"level":3,"traits":["Shambala","TS"],"cost":2,"isAlternate":true}]},
+"BT26-014":{"digivolutionRequirement":[{"level":4,"traits":["Shambala"],"cost":3,"isAlternate":true}],"assemblyRequirement":[{"reduceCost":2,"materials":[{"count":1,"levelMax":4,"traits":["TB"]}]}]},
+"BT26-020":{"digivolutionRequirement":[{"level":3,"traits":["DS"],"cost":2,"isAlternate":true}]},
+"BT27-087":{"replace":[["{\"tokens\":[\"X Antibody\"],\"match\":\"nameExact\"}","{\"tokens\":[\"X Antibody\"],\"match\":\"trait\"}"]]},
+"P-171":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"colors":["Blue","Black"],"level":5},{"color":"Purple","level":5}]}]},
+"P-172":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"colors":["Yellow","Red"],"level":5},{"colors":["Green","Black"],"level":5}]}]},
+"P-174":{"dnaDigivolveRequirement":[{"cost":0,"materials":[{"colors":["Black","Yellow"],"level":5},{"colors":["Purple","Red"],"level":5}]}]}
+}
