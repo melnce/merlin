@@ -1,7 +1,7 @@
 // The table. It draws a View from engine/PROTOCOL.md and sends back a move id; it knows no rules.
 import { CARDS } from './cards.js';
 import { match, DECKS, SPOTS } from './match.js';
-import { loadSets, full, artOf } from './pics.js';
+import { loadPacks, full, artOf } from './pics.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -18,9 +18,12 @@ const store = { get: (k, d) => { try { return localStorage.getItem('digi.' + k) 
 
 // ---------- which moves belong to what ----------
 const DIRECT = ['pick', 'block'];       // one tap is the whole move
-const key = m => DIRECT.includes(m.type) ? null : m.card !== undefined && m.type !== 'activate' ? 'c' + m.card : m.perm !== undefined ? 'p' + m.perm : null;
+const inHand = id => v.players[v.me].hand?.some(r => r.id === id);
+const key = m => DIRECT.includes(m.type) ? null : m.card !== undefined && inHand(m.card) ? 'c' + m.card : m.type === 'link' ? 'p' + v.players[v.me].area.find(p => p.top.id === m.card)?.uid : m.perm !== undefined ? 'p' + m.perm : null;
 const mine = k => v.moves.filter(m => key(m) === k);
 const spot = m => m.target === 'player' ? 'player' : m.target !== undefined ? 'p' + m.target : ['play', 'option', 'moveOut'].includes(m.type) ? 'area' : null;
+const hits = (m, k) => spots(m).includes(k);      // a DNA digivolution takes two Digimon, either can be the target
+const spots = m => m.type === 'dna' ? [spot(m), 'p' + m.perm] : [spot(m)];
 const onBoard = m => !DIRECT.includes(m.type) ? null : m.target !== undefined ? spot(m) : m.perm !== undefined && m.card === undefined ? 'p' + m.perm : null;
 const direct = k => busy ? undefined : v.moves.find(m => onBoard(m) === k);
 const asking = () => !busy && v.prompt && !['main', 'breeding', 'mulligan'].includes(v.prompt.kind) && v.moves.length > 0;
@@ -28,7 +31,7 @@ const selMoves = () => sel && !busy ? mine(sel) : [];
 
 // ---------- drawing ----------
 const EGG = '<svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1d2b1c" d="M5 1h4v1h1v2h1v2h1v4h-1v2h-1v1H4v-1H3v-2H2V6h1V4h1V2h1z"/><path fill="#b9cc8f" d="M5 2h4v2h1v2h1v1H9v1H7V7H5v1H3V6h1V4h1zM3 10h2V9h2v1h2V9h2v1h-1v2H4v-2z"/></svg>';
-const state = k => { const can = !busy && mine(k).length, tgt = selMoves().some(m => spot(m) === k) || direct(k) || v.prompt?.chosen.includes(+k.slice(1)) && k[0] === 'p'; return `${can && !sel ? 'can' : ''} ${tgt ? 'target' : ''} ${sel === k ? 'sel' : ''}`; };
+const state = k => { const can = !busy && mine(k).length, tgt = selMoves().some(m => hits(m, k)) || direct(k) || v.prompt?.chosen.includes(+k.slice(1)) && k[0] === 'p'; return `${can && !sel ? 'can' : ''} ${tgt ? 'target' : ''} ${sel === k ? 'sel' : ''}`; };
 const KW = { CannotAttack: "Can't attack", CannotBlock: "Can't block" };
 const kws = p => p.keywords.length ? `<span class="kws">${p.keywords.slice(0, 2).map(x => `<span>${esc(KW[x] || x)}</span>`).join('')}</span>` : '';
 function permHtml(p) {
@@ -36,6 +39,7 @@ function permHtml(p) {
   return `<button class="perm ${p.kind} l${p.level || 0} ${p.suspended ? 'sus' : ''} ${state(k)}" style="${col(p.top)}" data-k="${k}" data-fl="${p.top.id}" aria-label="${esc(c.name)}${p.dp ? ', ' + p.dp + ' DP' : ''}${p.suspended ? ', suspended' : ''}">` +
     `<span class="face">${pic(p.top)}${p.securityAttack > 1 && p.kind === 'digimon' ? `<span class="chk" title="Checks ${p.securityAttack} security cards">${p.securityAttack}</span>` : ''}` +
     kws(p) + (p.dp !== null && p.kind === 'digimon' ? `<span class="dp ${p.dp > p.baseDp ? 'up' : p.dp < p.baseDp ? 'down' : ''}">${p.dp}</span>` : '') + `<span class="bar ${c.name.length > 11 ? 'long' : ''}">${p.level ? `<i>${p.level}</i>` : ''}<span>${esc(c.name)}</span></span></span>` +
+    (p.links.length ? `<span class="line lk">${p.links.map(u => `<span style="${col(u)};background-image:url(${artOf(u.no)})"><b>Link</b><em>${esc(C(u).name)}</em></span>`).join('')}</span>` : '') +
     (show.length ? `<span class="line">${show.map(u => `<span style="${col(u)};background-image:url(${artOf(u.no)})"><b>${C(u).level || ''}</b><em>${esc(C(u).name)}</em>${C(u).inheritedEffectText ? '<u title="Has an inherited effect"></u>' : ''}</span>`).join('')}${more ? `<span style="--c:var(--black)"><em>+${more} more</em></span>` : ''}</span>` : '') + '</button>';
 }
 function digivice(p, opp) {
@@ -46,7 +50,7 @@ function digivice(p, opp) {
 function halfHtml(s) {
   const p = v.players[s], opp = s !== v.me, n = p.security.count, hit = opp && (selMoves().some(m => m.target === 'player') || direct('player')), last = p.trash.at(-1);
   const area = [...p.area.filter(x => x.kind === 'digimon'), ...p.area.filter(x => x.kind !== 'digimon')];
-  const wall = `<button class="wall ${hit ? 'target' : ''} ${hit && !n ? 'open' : ''}" data-k="${opp ? 'player' : 'mysec'}" aria-label="${opp ? "Bot's" : 'Your'} security, ${n} cards">${opp ? '<span class="who">Bot</span>' : ''}<b>${n}</b><span class="cap">Security</span><span class="plates">${Array.from({ length: Math.max(5, n) }, (_, i) => `<i class="${i < n ? '' : 'gone'}"></i>`).join('')}</span>${opp ? `<span class="mini" title="Cards in the bot's hand">${'<i class="back"></i>'.repeat(Math.min(p.handCount, 10))}</span><b title="Cards in the bot's hand">${p.handCount}</b>` : ''}</button>`;
+  const wall = `<button class="wall ${hit ? 'target' : ''} ${hit && !n ? 'open' : ''}" data-k="${opp ? 'player' : 'mysec'}" aria-label="${opp ? "Bot's" : 'Your'} security, ${n} cards">${opp ? '<span class="who">Bot</span>' : ''}<b>${n}</b><span class="cap">Security</span><span class="plates">${Array.from({ length: Math.max(5, n) }, (_, i) => { const up = p.security.faceUp.find(f => n - 1 - f.index === i); return `<i class="${i < n ? '' : 'gone'} ${up ? 'up' : ''}" ${up ? `title="${esc(C(up.card).name)}"` : ''}></i>`; }).join('')}</span>${opp ? `<span class="mini" title="Cards in the bot's hand">${'<i class="back"></i>'.repeat(Math.min(p.handCount, 10))}</span><b title="Cards in the bot's hand">${p.handCount}</b>` : ''}</button>`;
   const field = digivice(p, opp) + `<div class="area ${!opp && selMoves().some(m => spot(m) === 'area') ? 'target' : ''}" ${opp ? '' : 'data-k="area"'}>${area.map(permHtml).join('')}</div>` +
     `<div class="piles"><div><div class="pl back" data-deck><b>${p.deckCount}</b></div><span class="cap">Deck</span></div><div><button class="pl ${last ? '' : 'empty'}" data-trash="${s}" aria-label="Trash, ${p.trash.length} cards">${last ? pic(last) : ''}<b>${p.trash.length}</b></button><span class="cap">Trash</span></div></div>`;
   return land(s) + (opp ? wall + field : field + wall);
@@ -113,9 +117,9 @@ function draw(flip = false) {
 function ask() {
   const box = $('ask'), on = asking(); box.hidden = !on;
   if (!on) { box.innerHTML = ''; return; }
-  const p = v.prompt, src = p.source, known = id => [...v.players.flatMap(x => [...x.trash, ...(x.hand || []), ...[x.breeding, ...x.area].filter(Boolean).flatMap(y => [y.top, ...y.under])]), ...v.resolving, ...v.players.flatMap(x => x.security.faceUp.map(f => f.card))].find(r => r.id === id);
+  const p = v.prompt, src = p.source, known = id => [...v.players.flatMap(x => [...x.trash, ...(x.hand || []), ...[x.breeding, ...x.area].filter(Boolean).flatMap(y => [y.top, ...y.under, ...y.links])]), ...v.resolving, ...v.players.flatMap(x => x.security.faceUp.map(f => f.card))].find(r => r.id === id);
   const cards = v.moves.filter(m => m.card !== undefined && known(m.card)), rest = v.moves.filter(m => !cards.includes(m) && !onBoard(m)), onb = v.moves.some(onBoard);
-  const t = src && (C(src).effectText || C(src).inheritedEffectText);
+  const t = src && (spoke?.id === src.id ? spoke.text : C(src).effectText || C(src).inheritedEffectText);
   const nums = p.chosen.map(known).filter(Boolean), off = cards.some(m => v.resolving.some(r => r.id === m.card)) ? v.resolving.filter(r => r.id !== src?.id && !p.chosen.includes(r.id) && !cards.some(m => m.card === r.id)) : [];
   box.classList.toggle('away', peekField);
   if (peekField) { box.innerHTML = '<button class="mv" data-peek>Back to the choice</button>'; return; }
@@ -131,11 +135,11 @@ function find(k) {
   const c = (v.players[v.me].hand || []).find(r => 'c' + r.id === k);
   return c && { top: c, under: [] };
 }
-function detail(trashOf) {
+function detail(trashOf, list) {
   const box = $('detail'), k = sel || peek, p = k && find(k);
   if (trashOf !== undefined) {
-    const t = v.players[trashOf].trash;
-    box.innerHTML = `<button id="x" aria-label="Close">✕</button><h2>${trashOf === v.me ? 'Your' : "Bot's"} trash</h2><div class="grid">${[...t].reverse().map(r => whole(r.no)).join('')}</div>`;
+    const t = list ? list.cards : v.players[trashOf].trash;
+    box.innerHTML = `<button id="x" aria-label="Close">✕</button><h2>${list ? list.title : trashOf === v.me ? 'Your trash' : "Bot's trash"}</h2><div class="grid">${[...t].reverse().map(r => whole(r.no)).join('')}</div>`;
     $('side').className = 'open'; return;
   }
   // On small screens a tap only lights up the targets; the sheet comes with a hold, or when a move has no place to tap.
@@ -145,8 +149,10 @@ function detail(trashOf) {
   if (!p) { box.innerHTML = ''; return; }
   const c = C(p.top), e = c.evoCosts?.[0], ms = sel && !busy ? mine(sel) : [];
   box.innerHTML = `<button id="x" aria-label="Close">✕</button><div class="top"><div>${whole(p.top.no)}</div><div><h2>${esc(c.name)}</h2><div class="facts">${[c.level && 'Level ' + c.level, ...(c.types || [])].filter(Boolean).join(', ') || c.kinds[0]}${p.dp || c.dp ? `<b>${p.dp || c.dp} DP</b>` : ''}${p.baseDp && p.dp !== p.baseDp ? `<span>${p.baseDp} printed</span><br>` : ''}${p.securityAttack > 1 ? `Checks ${p.securityAttack} security cards<br>` : ''}${c.playCost !== undefined ? `Play cost ${c.playCost}<br>` : ''}${e ? `Digivolve ${e.memoryCost} from ${e.color.toLowerCase()} level ${e.level}` : ''}</div></div></div>` +
-    (ms.length ? `<div class="mvs">${ms.map(m => `<button class="mv" data-m="${esc(m.id)}"><span>${esc(m.text)}</span><span>${m.cost !== undefined && ['play', 'option', 'digivolve'].includes(m.type) ? 'Cost ' + m.cost : ''}</span></button>`).join('')}</div>` : '') +
+    (ms.length ? `<div class="mvs">${ms.map(m => `<button class="mv" data-m="${esc(m.id)}"><span>${esc(m.text)}${m.type === 'option' && ms.some(x => x.type === 'play') ? ' as an Option' : ''}</span><span>${m.cost !== undefined && ['play', 'option', 'digivolve', 'dna', 'link'].includes(m.type) ? 'Cost ' + m.cost : ''}</span></button>`).join('')}</div>` : '') +
     (p.keywords?.length ? `<p>${p.keywords.map(x => `<span class="k w">${esc(KW[x] || x)}</span>`).join(' ')}</p>` : '') + (c.effectText ? `<p>${rules(c.effectText)}</p>` : '') + (c.inheritedEffectText ? `<h3>Inherited effect</h3><p>${rules(c.inheritedEffectText)}</p>` : '') + (c.securityEffectText ? `<p>${rules(c.securityEffectText)}</p>` : '') +
+    (c.optionEffect ? `<h3>As an Option</h3><p>${rules(c.optionEffect)}</p>` : '') + (c.linkEffect ? `<h3>When linked</h3><p>${rules(c.linkRequirement || '')} ${c.linkDp ? `+${c.linkDp} DP. ` : ''}${rules(c.linkEffect)}</p>` : '') +
+    (p.links?.length ? `<h3>Link cards</h3>${p.links.map(u => `<div class="inh" style="${col(u)}">${pic(u)}<div><b>${esc(C(u).name)}</b>${C(u).linkDp ? `+${C(u).linkDp} DP. ` : ''}${rules(C(u).linkEffect || '')}</div></div>`).join('')}` : '') +
     (p.under.length ? `<h3>Digivolution cards</h3>${p.under.map(u => `<div class="inh" style="${col(u)}">${pic(u)}<div><b>${esc(C(u).name)}</b>${rules(C(u).inheritedEffectText || 'No inherited effect.')}</div></div>`).join('')}` : '');
 }
 
@@ -172,6 +178,7 @@ function log(e) {
   const t = {
     turn: () => `Turn ${e.turn}, ${me ? 'yours' : 'bot'}`, play: () => `${w('play', 'plays')} ${c}${e.cost ? ` for ${e.cost}` : ' for free'}.`, option: () => `${w('use', 'uses')} ${c} for ${e.cost}.`,
     hatch: () => `${w('hatch', 'hatches')} ${c}.`, moveOut: () => `${who} ${nm(e.uid)} moves to the battle area.`, digivolve: () => `${who} ${nm(e.uid)} digivolves into ${c} for ${e.cost}.`,
+    dna: () => `${who} ${e.from.map(nm).join(' and ')} DNA digivolve into ${c} for ${e.cost}.`, link: () => `${w('link', 'links')} ${c} to ${nm(e.uid)} for ${e.cost}.`, trashLink: () => `Link card ${c} leaves ${nm(e.uid)}.`, placeUnder: () => `${c} is placed under ${nm(e.uid)}.`, overflow: () => `${c} leaves play: Overflow costs ${me ? 'you' : 'the bot'} memory.`,
     attack: () => `${who} ${nm(e.uid)} attacks ${e.target === 'player' ? 'security' : nm(e.target)}.`, block: () => `${who} ${nm(e.uid)} blocks.`, battle: () => `${nm(e.a)} ${e.dpA} against ${nm(e.b)} ${e.dpB}.`,
     check: () => `${c} is checked from ${me ? 'your' : "the bot's"} security.`, securityBattle: () => `${nm(e.uid)} ${e.dpA} against ${c} ${e.dpB}.`, delete: () => `${who} ${c} is deleted.`,
     effect: () => e.part === 'main' ? '' : `${esc(e.name)}'s effect activates.`, mulligan: () => `${w('draw', 'draws')} a new opening hand.`, leave: () => `${c} leaves the field${e.to === 'hand' ? ' and returns to the hand' : ''}.`, toHand: () => c ? `${c} goes to ${me ? 'your' : "the bot's"} hand.` : '', securityTrash: () => `${c} is trashed from ${me ? 'your' : "the bot's"} security.`, trashTop: () => `${c} is trashed from the top of ${nm(e.uid)}.`, reveal: () => `${w('reveal', 'reveals')} ${e.cards.map(x => esc(C(x).name)).join(', ')}.`, switch: () => '', pass: () => `${w('pass', 'passes')} the turn.`, trashUnder: () => `${c} is trashed from under ${nm(e.uid)}.`, unsuspend: () => v.phase === 'main' && e.p === v.active ? `${nm(e.uid)} unsuspends.` : '',
@@ -203,10 +210,12 @@ async function showcase(card, side, was) {
   const b = $('stage').querySelector('.two'); if (b) launch[card.id] = b.getBoundingClientRect();
   stage('');
 }
+let spoke = null;      // the last effect text shown, so a choice can quote the same part of the card
 // Triggered effects explain themselves at the side while play goes on.
 function effectBox(e) {
   const c = e.card && C(e.card); if (!c) return;
-  const text = e.part === 'security' ? c.securityEffectText : names[e.uid] && names[e.uid].id !== e.card.id ? c.inheritedEffectText : c.effectText || c.inheritedEffectText;
+  const text = { sec: c.securityEffectText, inh: c.inheritedEffectText, link: c.linkEffect, key: e.key && e.key[0].toUpperCase() + e.key.slice(1) }[e.part] || c.effectText || c.inheritedEffectText;
+  spoke = { id: e.card.id, text };
   const d = document.createElement('div'); d.className = 'fxb'; d.innerHTML = `${pic(e.card)}<div><b>${esc(c.name)}</b>${rules(text || '')}</div>`;
   $('fxs').append(d); while ($('fxs').children.length > 2) $('fxs').firstChild.remove();
   setTimeout(() => d.remove(), 2600 / speed);
@@ -230,6 +239,7 @@ async function before(e, prev) {
   if (e.e === 'effect') { const d = el('p' + e.uid)?.querySelector('.face'); if (d && !calm) d.animate([{ filter: 'none' }, { filter: 'brightness(2.6)' }, { filter: 'none' }], { duration: 420 }); if (e.part !== 'main') { effectBox(e); await wait(260); } return; }
   if (e.e === 'play' && e.card && prev?.e !== 'check' && !prev?.e.startsWith('security')) return showcase(e.card, e.p);
   if (e.e === 'hatch') return showcase(e.card, e.p);
+  if (e.e === 'dna') { for (const u of e.from) { const d = el('p' + u); if (d) burst(d, getComputedStyle(d).getPropertyValue('--side'), 24); } return showcase(e.card, e.p, names[e.from[0]]); }
   if (e.e === 'digivolve') return showcase(e.card, e.p, names[e.uid]);
   if (e.e === 'reveal') { stage(`<div class="pair">${e.cards.slice(0, 5).map(c => fig(c.no)).join('')}</div><p>Revealed</p>`); await wait(1300); return stage(''); }
   if (e.e === 'switch') { $('arrow').innerHTML = ''; const a = el('p' + e.uid), b = el('p' + e.target); if (a && b) { arrow(a, b); await wait(600); } return; }
@@ -252,7 +262,7 @@ async function before(e, prev) {
   }
 }
 async function after(e) {
-  if (e.e === 'digivolve' || e.e === 'play' || e.e === 'buff') {
+  if (['digivolve', 'dna', 'link'].includes(e.e) || e.e === 'play' || e.e === 'buff') {
     const d = el('p' + e.uid)?.querySelector('.face');
     if (d && !calm) d.animate([{ filter: 'brightness(3.2)' }, { filter: 'none' }], { duration: 600 });
     await wait(e.p !== v.me ? 500 : 120);
@@ -261,6 +271,13 @@ async function after(e) {
     $('board').insertAdjacentHTML('beforeend', `<div id="turnBar" class="${tint(e.p)}"><span>${e.p === v.me ? 'Your turn' : "Bot's turn"}</span></div>`);
     await wait(900); $('turnBar')?.remove();
   }
+}
+// One card on one target can mean several things, such as playing a card or using it as an Option.
+function commit(m, k) {
+  const ways = mine(key(m)).filter(x => hits(x, k ?? spot(m)));
+  if (ways.length < 2) return act(m.id);
+  asked = 'ways'; const box = $('ask'); box.hidden = false; box.classList.remove('away');
+  box.innerHTML = `<div class="q"><h2>Which one?</h2><div class="btns">${ways.map(x => `<button class="mv" data-m="${esc(x.id)}"><span>${esc(x.text)}${x.type === 'option' ? ' as an Option' : ''}</span>${x.cost !== undefined ? `<span>Cost ${x.cost}</span>` : ''}</button>`).join('')}<button class="mv quiet" data-cancel>Cancel</button></div></div>`;
 }
 // Only a move that hands over the turn asks first.
 let asked = null;
@@ -280,7 +297,7 @@ async function run(steps) {
   for (const s of steps) {
     learn();
     let prev;
-    for (const e of s.events) { log(e); await before(e, prev); prev = e; if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve'].includes(e.e)) names[e.uid] = e.card; }
+    for (const e of s.events) { log(e); await before(e, prev); prev = e; if (now !== game) return; if (e.uid && e.card && ['play', 'hatch', 'digivolve', 'dna'].includes(e.e)) names[e.uid] = e.card; }
     stage(''); $('arrow').innerHTML = '';
     v = s.view; learn(); draw(true); launch = {}; $('hand').classList.toggle('away', !!v.attack);
     for (const e of s.events) { await after(e); if (now !== game) return; }
@@ -299,10 +316,12 @@ async function run(steps) {
 // ---------- input ----------
 function pick(k) {                      // a tap on a card or a zone
   if (busy) return;
-  const t = selMoves().find(m => spot(m) === k);
-  if (t) return act(t.id);
+  const t = selMoves().find(m => hits(m, k));
+  if (t) return commit(t, k);
   if (k === 'eggs') { const h = v.moves.find(m => m.type === 'hatch'); return h && act(h.id); }
   const d = direct(k); if (d) return act(d.id);
+  const up = k === 'player' ? v.players[1 - v.me].security.faceUp : k === 'mysec' ? v.players[v.me].security.faceUp : [];
+  if (up.length) { sel = null; draw(); return detail(null, { title: 'Face-up security', cards: up.map(f => f.card) }); }
   sel = sel === k || !find(k) ? null : k; peek = null; held = false;
   draw();
 }
@@ -318,11 +337,11 @@ $('board').addEventListener('pointerdown', e => {
 // The closest legal target to the finger wins, so a swipe does not have to be exact.
 function aim(x, y) {
   let best = null, d = 130;
-  for (const m of mine(drag.k)) {
-    const k = spot(m), box = k && (k === 'player' ? $('half1') : el(k))?.getBoundingClientRect();
+  for (const m of mine(drag.k)) for (const k of spots(m)) {
+    const box = k && (k === 'player' ? $('half1') : el(k))?.getBoundingClientRect();
     if (!box) continue;
     const r = Math.hypot(Math.max(box.x - x, 0, x - box.right), Math.max(box.y - y, 0, y - box.bottom)) + (k === 'area' ? 24 : k === 'player' ? 18 : 0);
-    if (r < d) { d = r; best = m; }
+    if (r < d) { d = r; best = m; drag.to = k; }
   }
   return best;
 }
@@ -338,12 +357,12 @@ addEventListener('pointermove', e => {
   }
   const m = aim(e.clientX, e.clientY);
   document.querySelectorAll('.aimed').forEach(x => x.classList.remove('aimed'));
-  const t = m && el(spot(m)); t?.classList.add('aimed');
+  const t = m && el(drag.to); t?.classList.add('aimed');
   if (drag.w) { drag.g.style.left = e.clientX - drag.w / 2 + 'px'; drag.g.style.top = e.clientY - 70 + 'px'; }
   else arrow(el(drag.k), t ? (spot(m) === 'player' ? t.querySelector('.plates') : t) : { getBoundingClientRect: () => new DOMRect(e.clientX, e.clientY, 0, 0) });
   gauge(m);
 });
-function letGo(m) { $('hand').classList.remove('away'); clearTimeout(hold); drag?.g?.remove(); const was = drag?.g; drag = null; if (!was) return; $('arrow').innerHTML = ''; dragged = true; if (m) act(m.id); else { sel = null; draw(); } }
+function letGo(m) { $('hand').classList.remove('away'); clearTimeout(hold); drag?.g?.remove(); const was = drag?.g, to = drag?.to; drag = null; if (!was) return; $('arrow').innerHTML = ''; dragged = true; if (m) commit(m, to); else { sel = null; draw(); } }
 addEventListener('pointerup', e => letGo(drag?.g && aim(e.clientX, e.clientY)));
 addEventListener('pointercancel', () => letGo(null));
 $('board').addEventListener('contextmenu', e => e.preventDefault());
@@ -368,7 +387,7 @@ document.addEventListener('pointerover', e => {
   const b = e.target.closest('[data-m]');
   if (b) return gauge(v.moves.find(m => m.id === b.dataset.m));
   const k = e.target.closest('#board [data-k]')?.dataset.k;
-  if (sel) return gauge(selMoves().find(m => spot(m) === k));
+  if (sel) return gauge(selMoves().find(m => hits(m, k)));
   if (k && k !== peek && find(k) && innerWidth > 1080) { peek = k; detail(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !busy) { sel = null; $('side').className = ''; draw(); } });
@@ -381,7 +400,7 @@ async function load(how) {
   const g = game = match(how);
   $('ask').hidden = true; $('side').className = ''; $('arrow').innerHTML = '';
   const bar = x => stage(`<p>Loading cards</p><progress max="1" value="${x}"></progress>`); bar(0);
-  try { await loadSets(g.sets, no => CARDS[no].kinds[0] === 'Tamer' || CARDS[no].kinds[0] === 'Option', x => g === game && bar(x)); } catch (e) { console.warn('pictures', e); }
+  try { await loadPacks(g.packs, g.cards, x => g === game && bar(x)); } catch (e) { console.warn('pictures', e); }
   if (g !== game) return;
   stage(''); v = game.view(); sel = peek = null; for (const k in names) delete names[k];
   $('half0').className = `half me ${tint(v.me)}`; $('half1').className = `half opp ${tint(1 - v.me)} ${game.colors[0] === game.colors[1] ? 'mirror' : ''}`;
@@ -389,9 +408,10 @@ async function load(how) {
   $('spots').value = how.spot || ''; document.body.classList.toggle('inspot', !!how.spot);
   run(game.begin());
 }
-const deckName = d => `${d} ${DECKS[d].name}`;
+const deckName = d => d.startsWith('ST') ? `${d} ${DECKS[d].name}` : DECKS[d].name;
 for (const [id, d] of [['deck0', 'ST1'], ['deck1', 'ST2']]) {
-  $(id).innerHTML = Object.keys(DECKS).map(k => `<option value="${k}">${esc(deckName(k))}</option>`).join('');
+  const opts = f => Object.keys(DECKS).filter(f).map(k => `<option value="${k}">${esc(deckName(k))}</option>`).join('');
+  $(id).innerHTML = `<optgroup label="Tournament decks">${opts(k => !k.startsWith('ST'))}</optgroup><optgroup label="Starter decks">${opts(k => k.startsWith('ST'))}</optgroup>`;
   const was = store.get(id, d); $(id).value = DECKS[was] ? was : d; $(id).onchange = () => store.set(id, $(id).value);
 }
 $('spots').innerHTML = '<option value="">Practice spot</option>' + Object.entries(SPOTS).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');

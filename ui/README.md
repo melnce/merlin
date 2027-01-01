@@ -5,7 +5,7 @@ Plain browser modules, no build step. `table.js` draws the view from `PROTOCOL.m
 Three things are made locally and never committed:
 
 - `engine.js`: copy of `dist/engine.js` after `npm run build`
-- `cards.js` and `pics/`: card text and pictures, made by `python3 build-cards.py <cards.json> <digidata folder> ST1 ST2 ...`
+- `cards.js` and `pics/`: card text and pictures, made by `python3 build-cards.py <cards.json> <decks.json> <picture folder>[,<picture folder>] ST1 ST2 ...`. `decks.json` maps each tournament deck to its card numbers, such as `{"BRAVES": ["EX12-004"]}`. A card without a picture gets a plain drawn face
 
 Serve this folder with any static server. In the browser console, `report()` gives the seed, decks and moves of the current game.
 

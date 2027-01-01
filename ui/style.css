@@ -217,3 +217,7 @@ progress{width:220px;accent-color:var(--go)}
   #hand{padding-inline:10px}.cost{width:27px;height:27px;font-size:1.1rem}.evo{left:6px;top:35px;width:23px;height:23px;font-size:.98rem}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.show .a{display:none}}
+
+.lk span::before{background:linear-gradient(90deg,#11141c 30%,transparent)}.lk b{color:var(--go)}
+.plates i.up{background:linear-gradient(#fff 0 22%,#fff 22% 78%,var(--side) 78%)}
+.line.lk b{flex:none}.line.lk em{overflow:hidden;text-overflow:ellipsis}

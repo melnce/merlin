@@ -16,7 +16,8 @@ export const SPOTS = {
 };
 const cardsOf = p => [p.hand, p.sec, p.trash, p.eggs, p.deck, p.raise || [], ...p.area.map(a => a.stack || a)].flat();
 function colour(nos) { const n = {}; nos.forEach(x => { const c = CARDS[x].colors[0].toLowerCase(); n[c] = (n[c] || 0) + 1; }); return Object.entries(n).sort((a, b) => b[1] - a[1])[0][0]; }
-const sets = lists => [...new Set(lists.flat().map(x => x.split('-')[0]))];
+// Picture packs: one per starter set, and one per tournament deck.
+const packs = (names, lists) => [...new Set(lists.flatMap((l, i) => names?.[i].startsWith('ST') === false ? names[i] : l.map(x => x.split('-')[0])))];
 
 export function match({ spot, decks, seed = Math.floor(Math.random() * 1e9) }) {
   const s = spot && SPOTS[spot], lists = s ? s.players.map(cardsOf) : decks.map(d => Object.keys(DECKS[d].cards));
@@ -25,7 +26,7 @@ export function match({ spot, decks, seed = Math.floor(Math.random() * 1e9) }) {
   function step() { const v = view(g, 0), events = eventsSince(g, 0, seen); seen = v.eventNo; return { events, view: v }; }
   function* bot() { while (g && view(g, 0).winner === null && view(g, 0).toAct === 1) { const m = botMove(g, 'search'); played.push(m); act(g, m); yield step(); } }
   return {
-    colors: lists.map(colour), sets: sets(lists), view: () => view(g, 0),
+    colors: lists.map(colour), packs: packs(decks, lists), cards: [...new Set(lists.flat())], view: () => view(g, 0),
     *begin() { yield step(); yield* bot(); },
     *act(id) {
       if (view(g, 0).moves.length > 1) past.push({ g: structuredClone(g), seen, n: played.length });
